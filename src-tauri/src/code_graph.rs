@@ -7,20 +7,27 @@
 // nœud), affected (analyse d'impact par traversée inverse), path (plus court
 // chemin), query (scoring par termes + BFS). Inspiré de graphify.
 //
-// Implémentation synchrone (même pattern que context_engine.rs : rusqlite +
-// reqwest::blocking ne sont pas Send pour les commandes async). Les commandes
-// Tauri sync s'exécutent sur le threadpool → ne figent pas l'UI.
+// IMPORTANT (anti-gel, 2026-11-21) : une commande Tauri NON `async` s'exécute
+// sur le FIL PRINCIPAL de la fenêtre (boucle d'événements). L'extraction et les
+// accès SQLite sont bloquants (rusqlite, lecture disque, regex) : toutes les
+// commandes de ce module sont donc `async` et délèguent le travail réel à
+// `spawn_blocking` — un calcul lent ne peut plus geler la fenêtre ni empêcher
+// le lancement d'un agent (aucun appel de ce module ne tourne sur le fil
+// principal). Voir docs/rapports/graphe-code-gel-correction.md.
 //
 // V1 = extraction heuristique (regex), sans dépendance tree-sitter. Les limites
 // (faux positifs, scoping approximatif) sont assumées ; V2 passera à tree-sitter.
 // Robuste : toute erreur retourne un résultat vide / graphe absent, jamais une panne.
+// Borné : chaque fichier ET chaque passe d'indexation a une échéance (voir
+// FILE_INDEX_BUDGET_MS / TOTAL_INDEX_BUDGET_MS) ; un fichier qui la dépasse est
+// ignoré, une ligne de trace le nomme, et l'indexation CONTINUE.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -36,6 +43,27 @@ static GRAPH_DB_LOCK: Mutex<()> = Mutex::new(());
 // Constantes ───────────────────────────────────────────────────────────────
 
 const MAX_FILE_BYTES: usize = 512 * 1024;
+// Taille maximale (en lignes) d'un fichier indexé. Un fichier au-delà est
+// ignoré (une ligne de trace le nomme) : un document de plusieurs dizaines de
+// milliers de lignes n'apporte rien au graphe et coûte cher.
+const MAX_FILE_LINES: usize = 20_000;
+// Budget de temps PAR FICHIER (extraction seule). Au-delà, le fichier est
+// ignoré, la trace le nomme, et l'indexation continue avec les suivants.
+const FILE_INDEX_BUDGET_MS: u64 = 800;
+// Budget de temps TOTAL d'une passe d'indexation (build complet ou refresh
+// incrémental) : au-delà, la passe s'arrête proprement sur ce qui est déjà
+// indexé (le graphe partiel reste utilisable, la trace dit combien de fichiers
+// ont été laissés de côté).
+const TOTAL_INDEX_BUDGET_MS: u64 = 8_000;
+// Vérification de l'échéance tous N tours de boucle (l'appel à `Instant::now`
+// n'est pas gratuit ; 32 lignes/nœuds est un bon compromis).
+const BUDGET_CHECK_INTERVAL: u32 = 32;
+// Nombre maximal de liens exploités par ligne Markdown (borne le coût d'une
+// ligne pathologique, ex. 591 caractères de liens).
+const MAX_LINKS_PER_LINE: usize = 64;
+// Trace persistante des limites du graphe : <projet>/.pilot/code-graph.log
+const GRAPH_LOG_FILE: &str = "code-graph.log";
+const GRAPH_LOG_MAX_BYTES: u64 = 512 * 1024;
 const MAX_REFRESH_FILES_PER_QUERY: usize = 30;
 const DEFAULT_BUDGET: usize = 4000;
 // Profondeur max de l'AST parcouru par `walk_v2` (garde-fou anti stack overflow,
@@ -197,6 +225,94 @@ fn read_file_content(abs: &Path) -> Option<String> {
     Some(String::from_utf8_lossy(&buf).to_string())
 }
 
+// ── Budgets de temps (anti-gel) ─────────────────────────────────────────────
+
+/// Échéance absolue. Une extraction (par fichier) ou une passe d'indexation
+/// (globale) s'arrête dès qu'elle est dépassée — jamais d'attente sans borne.
+#[derive(Clone, Copy)]
+struct Deadline {
+    at: Instant,
+}
+
+impl Deadline {
+    fn after_ms(ms: u64) -> Self {
+        Deadline { at: Instant::now() + Duration::from_millis(ms) }
+    }
+
+    fn expired(&self) -> bool {
+        Instant::now() >= self.at
+    }
+
+    /// La plus proche des deux échéances (une extraction de fichier ne dépasse
+    /// jamais le budget global de la passe).
+    fn earliest(self, other: Deadline) -> Deadline {
+        if other.at < self.at { other } else { self }
+    }
+}
+
+/// État de budget d'une extraction en cours : échéance + drapeau « tronqué ».
+/// `expired()` n'interroge l'horloge que tous `BUDGET_CHECK_INTERVAL` appels.
+struct Budget {
+    deadline: Option<Deadline>,
+    ticks: u32,
+    truncated: bool,
+}
+
+impl Budget {
+    fn new(deadline: Option<Deadline>) -> Self {
+        Budget { deadline, ticks: 0, truncated: false }
+    }
+
+    /// Vrai quand l'échéance est dépassée ; pose alors `truncated`.
+    fn expired(&mut self) -> bool {
+        let Some(d) = self.deadline else { return false };
+        self.ticks = self.ticks.wrapping_add(1);
+        if self.ticks % BUDGET_CHECK_INTERVAL != 0 {
+            return false;
+        }
+        if d.expired() {
+            self.truncated = true;
+            return true;
+        }
+        false
+    }
+}
+
+/// Raison lisible d'ignorer un fichier pour cause de taille (ou `None` s'il
+/// est dans les limites). Pure : testable sans disque.
+fn skip_reason_for_limits(bytes: usize, lines: usize) -> Option<String> {
+    if bytes > MAX_FILE_BYTES {
+        return Some(format!("ignoré : {bytes} octets > {MAX_FILE_BYTES}"));
+    }
+    if lines > MAX_FILE_LINES {
+        return Some(format!("ignoré : {lines} lignes > {MAX_FILE_LINES}"));
+    }
+    None
+}
+
+/// Trace des limites/dépassements du graphe : stderr ET
+/// `<projet>/.pilot/code-graph.log` (rotation simple, taille bornée).
+/// Fail-open : n'échoue jamais, ne lève jamais.
+fn graph_log(project_path: &str, message: &str) {
+    eprintln!("[code-graph] {message}");
+    let path = Path::new(project_path).join(".pilot").join(GRAPH_LOG_FILE);
+    let now_ms = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64).unwrap_or(0);
+    let stamp = chrono::DateTime::from_timestamp_millis(now_ms)
+        .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+        .unwrap_or_default();
+    let line = format!("{stamp} {message}\n");
+    let _ = (|| -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > GRAPH_LOG_MAX_BYTES {
+            let _ = fs::remove_file(&path);
+        }
+        fs::OpenOptions::new().create(true).append(true).open(&path)?.write_all(line.as_bytes())
+    })();
+}
+
 // ── SQLite ───────────────────────────────────────────────────────────────────
 
 fn open_db(db_path: &Path) -> Result<Connection, String> {
@@ -343,16 +459,40 @@ fn import_label(target: &str) -> String {
 }
 
 /// Dispatch extraction selon le backend configuré.
+///
+/// Seul le code de test l'appelle (la production passe TOUJOURS par
+/// `extract_file_bounded`, qui porte l'échéance) : la variante sans borne n'a
+/// pas sa place dans un binaire livré.
+#[cfg(test)]
 fn extract_file(rel: &str, content: &str, extraction: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
+    let (nodes, edges, _truncated) = extract_file_bounded(rel, content, extraction, None);
+    (nodes, edges)
+}
+
+/// Dispatch extraction BORNÉ : rend `(nodes, edges, tronqué)`.
+/// `truncated == true` signifie que l'échéance a été atteinte : ce qui a été
+/// produit est partiel et l'appelant DOIT ignorer le fichier (le graphe ne
+/// reçoit jamais un fichier à moitié extrait présenté comme complet).
+fn extract_file_bounded(rel: &str, content: &str, extraction: &str, deadline: Option<Deadline>) -> (Vec<NodeDef>, Vec<EdgeDef>, bool) {
+    let mut budget = Budget::new(deadline);
     if extraction == "treesitter" {
-        return extract_v2(rel, content);
+        return extract_v2_bounded(rel, content, &mut budget);
     }
-    extract_v1(rel, content)
+    extract_v1_bounded(rel, content, &mut budget)
 }
 
 /// Extraits les nœuds + arêtes d'un fichier. V1 heuristique par regex.
 /// Retourne (nodes, edges). Le nœud `file` est toujours en tête.
+/// Réservé aux tests : la production utilise `extract_v1_bounded`.
+#[cfg(test)]
 fn extract_v1(rel: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
+    let (nodes, edges, _truncated) = extract_v1_bounded(rel, content, &mut Budget::new(None));
+    (nodes, edges)
+}
+
+/// V1 heuristique BORNÉE : s'arrête dès que le budget d'extraction est dépassé
+/// (le troisième champ du résultat dit alors `true`).
+fn extract_v1_bounded(rel: &str, content: &str, budget: &mut Budget) -> (Vec<NodeDef>, Vec<EdgeDef>, bool) {
     let lang = detect_lang(rel);
     let mut nodes: Vec<NodeDef> = Vec::new();
     let mut edges: Vec<EdgeDef> = Vec::new();
@@ -370,6 +510,7 @@ fn extract_v1(rel: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
         "js" | "py" => {
             // Imports → arêtes file→imports→(nouveau nœud import ou fichier cible)
             for (i, &line) in lines.iter().enumerate() {
+                if budget.expired() { return (nodes, edges, true); }
                 let line_no = (i + 1) as i64;
                 if lang == "js" {
                     // import X from '...' / require('...')
@@ -423,6 +564,7 @@ fn extract_v1(rel: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
         }
         "rs" => {
             for (i, &line) in lines.iter().enumerate() {
+                if budget.expired() { return (nodes, edges, true); }
                 let line_no = (i + 1) as i64;
                 if let Some(imp) = regex_find(r"^\s*(?:pub\s+)?use\s+([\w:]+)", line) {
                     let imp_id = node_id("import", rel, &imp);
@@ -443,19 +585,30 @@ fn extract_v1(rel: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
         }
         "md" => {
             for (i, &line) in lines.iter().enumerate() {
+                if budget.expired() { return (nodes, edges, true); }
                 let line_no = (i + 1) as i64;
-                // Liens markdown [label](target.md) → references
-                let mut rest = line;
-                while let Some(target) = regex_find(r"\[[^\]]*\]\(([^)]+)\)", rest) {
+                // Liens markdown [label](target.md) → references.
+                //
+                // CORRECTIF ANTI-GEL (2026-11-21) : l'ancienne boucle
+                // `while let Some(target) = regex_find(.., rest)` avançait avec
+                // `line.find(&t)` calculé sur la ligne ENTIÈRE. Dès que la
+                // position trouvée ne dépassait pas le début du `rest` courant,
+                // `rest` ne rétrécissait plus → BOUCLE INFINIE (et cible vide
+                // pour un lien d'ancre `[x](#ancre)` : `line.find("") == 0` à
+                // chaque tour). Un seul lien d'ancre ou deux liens vers la même
+                // cible suffisait à faire tourner un cœur à 100 % pour toujours.
+                // On itère donc avec `captures_iter` : l'avancement est celui de
+                // la machine à états de gauche à droite de `regex`, toujours
+                // strictement croissant, et borné par `MAX_LINKS_PER_LINE`.
+                let links = regex_all(r"\[[^\]]*\]\(([^)]+)\)", line);
+                for target in links.into_iter().take(MAX_LINKS_PER_LINE) {
                     let t = target.split('#').next().unwrap_or("").trim().to_string();
-                    if !t.is_empty() && !t.starts_with("http") && !t.starts_with("mailto:") {
-                        let imp_id = node_id("import", rel, &t);
-                        nodes.push(NodeDef { id: imp_id.clone(), label: import_label(&t), kind: "import".into(), path: rel.to_string(), line: line_no });
-                        edges.push(EdgeDef { source: file_id.clone(), target: imp_id.clone(), relation: "references".into(), confidence: "EXTRACTED".into(), path: rel.to_string() });
+                    if t.is_empty() || t.starts_with("http") || t.starts_with("mailto:") {
+                        continue;
                     }
-                    // avancer
-                    let pos = line.find(&t).unwrap_or(0) + t.len().max(1);
-                    rest = &line[pos.min(line.len())..];
+                    let imp_id = node_id("import", rel, &t);
+                    nodes.push(NodeDef { id: imp_id.clone(), label: import_label(&t), kind: "import".into(), path: rel.to_string(), line: line_no });
+                    edges.push(EdgeDef { source: file_id.clone(), target: imp_id.clone(), relation: "references".into(), confidence: "EXTRACTED".into(), path: rel.to_string() });
                 }
             }
         }
@@ -472,6 +625,7 @@ fn extract_v1(rel: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
         .map(|name| (name, nodes.iter().find(|n| n.label == *name).map(|n| n.line).unwrap_or(0)))
         .collect();
     for (i, &line) in lines.iter().enumerate() {
+        if budget.expired() { return (nodes, edges, true); }
         for name in defined.keys() {
             if name.len() < 2 { continue; }
             // Ignorer la ligne de définition elle-même
@@ -491,14 +645,53 @@ fn extract_v1(rel: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
     let mut seen = HashSet::new();
     nodes.retain(|n| seen.insert(n.id.clone()));
 
-    (nodes, edges)
+    let truncated = budget.truncated;
+    (nodes, edges, truncated)
+}
+
+/// Cache des expressions régulières compilées.
+///
+/// AVANT : `regex::Regex::new(pattern)` était refait À CHAQUE LIGNE et à chaque
+/// motif — une compilation de regex par ligne et par motif sur des fichiers de
+/// dizaines de milliers de lignes. Le cache est indexé par le motif lui-même
+/// (tous les sites d'appel passent des littéraux `&'static str`).
+fn regex_cache() -> &'static Mutex<HashMap<&'static str, regex::Regex>> {
+    static CACHE: OnceLock<Mutex<HashMap<&'static str, regex::Regex>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cached_regex(pattern: &'static str) -> Option<regex::Regex> {
+    {
+        let cache = match regex_cache().lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(re) = cache.get(pattern) {
+            return Some(re.clone());
+        }
+    }
+    let re = regex::Regex::new(pattern).ok()?;
+    let mut cache = match regex_cache().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    cache.insert(pattern, re.clone());
+    Some(re)
 }
 
 /// Petit helper regex (retourne le 1er groupe, ou le match complet si pas de groupe).
-fn regex_find(pattern: &str, text: &str) -> Option<String> {
-    let re = regex::Regex::new(pattern).ok()?;
+fn regex_find(pattern: &'static str, text: &str) -> Option<String> {
+    let re = cached_regex(pattern)?;
     let caps = re.captures(text)?;
     Some(caps.get(1).or_else(|| caps.get(0)).map(|m| m.as_str().to_string()).unwrap_or_default())
+}
+
+/// Tous les 1ers groupes (ou matchs complets) d'un motif dans `text`.
+fn regex_all(pattern: &'static str, text: &str) -> Vec<String> {
+    let Some(re) = cached_regex(pattern) else { return Vec::new() };
+    re.captures_iter(text)
+        .map(|caps| caps.get(1).or_else(|| caps.get(0)).map(|m| m.as_str().to_string()).unwrap_or_default())
+        .collect()
 }
 
 // ── Extraction V2 — Tree-sitter (AST précis) ──────────────────────────────────
@@ -633,9 +826,12 @@ fn v2_call(node: tree_sitter::Node, rel: &str, content: &str, defined: &HashMap<
 /// Marche récursive sur l'AST : collecte définitions, imports, héritages, appels.
 fn walk_v2(node: tree_sitter::Node, lang: &str, rel: &str, file_id: &str, content: &str,
            nodes: &mut Vec<NodeDef>, edges: &mut Vec<EdgeDef>,
-           defined: &mut HashMap<String, String>, container: &Option<String>, depth: usize) {
+           defined: &mut HashMap<String, String>, container: &Option<String>, depth: usize,
+           budget: &mut Budget) {
     // Garde anti stack overflow : ne pas descendre au-delà de `MAX_AST_DEPTH`.
     if depth > MAX_AST_DEPTH { return; }
+    // Garde de temps : un AST pathologique ne peut pas tenir un cœur indéfiniment.
+    if budget.expired() { return; }
     let kind = node.kind();
     let src = container.clone().unwrap_or_else(|| file_id.to_string());
     let line = (node.start_position().row + 1) as i64;
@@ -731,32 +927,40 @@ fn walk_v2(node: tree_sitter::Node, lang: &str, rel: &str, file_id: &str, conten
     let count = node.child_count();
     for i in 0..count {
         if let Some(child) = node.child(i as u32) {
-            walk_v2(child, lang, rel, file_id, content, nodes, edges, defined, &new_container, depth + 1);
+            walk_v2(child, lang, rel, file_id, content, nodes, edges, defined, &new_container, depth + 1, budget);
         }
     }
 }
 
 /// Extraction V2 — parser l'AST tree-sitter et produire nœuds + arêtes.
+/// Réservé aux tests : la production utilise `extract_v2_bounded`.
+#[cfg(test)]
 fn extract_v2(rel: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
+    let (nodes, edges, _truncated) = extract_v2_bounded(rel, content, &mut Budget::new(None));
+    (nodes, edges)
+}
+
+fn extract_v2_bounded(rel: &str, content: &str, budget: &mut Budget) -> (Vec<NodeDef>, Vec<EdgeDef>, bool) {
     let mut nodes: Vec<NodeDef> = Vec::new();
     let mut edges: Vec<EdgeDef> = Vec::new();
     let file_id = node_id("file", rel, rel);
     nodes.push(NodeDef { id: file_id.clone(), label: rel.to_string(), kind: "file".into(), path: rel.to_string(), line: 1 });
 
-    let Some(lang) = ts_language(rel) else { return (nodes, edges); };
+    let Some(lang) = ts_language(rel) else { return (nodes, edges, false) };
     let mut parser = tree_sitter::Parser::new();
-    if parser.set_language(&lang).is_err() { return (nodes, edges); }
-    let Some(tree) = parser.parse(content, None) else { return (nodes, edges); };
+    if parser.set_language(&lang).is_err() { return (nodes, edges, false) }
+    let Some(tree) = parser.parse(content, None) else { return (nodes, edges, false) };
 
     let lang = detect_lang(rel);
     let mut defined: HashMap<String, String> = HashMap::new();
-    walk_v2(tree.root_node(), lang, rel, &file_id, content, &mut nodes, &mut edges, &mut defined, &None, 0);
+    walk_v2(tree.root_node(), lang, rel, &file_id, content, &mut nodes, &mut edges, &mut defined, &None, 0, budget);
 
     // Déduplication des nœuds par id
     let mut seen = HashSet::new();
     nodes.retain(|n| seen.insert(n.id.clone()));
 
-    (nodes, edges)
+    let truncated = budget.truncated;
+    (nodes, edges, truncated)
 }
 
 
@@ -834,10 +1038,22 @@ fn build_graph_blocking_inner(app: &AppHandle, project_path: &str) -> Result<Gra
     let mut done = 0usize;
     let mut nodes_total = 0usize;
     let mut edges_total = 0usize;
+    // Budget GLOBAL de la passe : au-delà, on s'arrête proprement sur ce qui est
+    // déjà indexé (le graphe partiel reste utilisable).
+    let global = Deadline::after_ms(TOTAL_INDEX_BUDGET_MS);
     for (rel, abs) in &files {
-        match index_file_graph(&conn, rel, abs, &extraction, include_calls) {
+        if global.expired() {
+            let skipped = total.saturating_sub(done);
+            graph_log(project_path, &format!(
+                "budget total de {TOTAL_INDEX_BUDGET_MS} ms dépassé : {skipped} fichier(s) non indexé(s) (à partir de {rel})"
+            ));
+            break;
+        }
+        let file_deadline = Deadline::after_ms(FILE_INDEX_BUDGET_MS).earliest(global);
+        match index_file_graph(&conn, rel, abs, &extraction, include_calls, file_deadline) {
             Ok((n, e)) => { nodes_total += n; edges_total += e; }
-            Err(e) => eprintln!("[code-graph] skip {rel}: {e}"),
+            // Un fichier ignoré (taille ou budget) est TRACÉ puis on CONTINUE.
+            Err(e) => graph_log(project_path, &format!("{rel} {e}")),
         }
         done += 1;
         if done % 10 == 0 || done == total {
@@ -855,11 +1071,29 @@ fn build_graph_blocking_inner(app: &AppHandle, project_path: &str) -> Result<Gra
     Ok(GraphBuildStats { nodes: nodes_total, edges: edges_total, files: done, elapsed_ms: t0.elapsed().as_millis() as u64 })
 }
 
-fn index_file_graph(conn: &Connection, rel: &str, abs: &Path, extraction: &str, include_calls: bool) -> Result<(usize, usize), String> {
-    let content = read_file_content(abs).unwrap_or_default();
+fn index_file_graph(conn: &Connection, rel: &str, abs: &Path, extraction: &str, include_calls: bool, deadline: Deadline) -> Result<(usize, usize), String> {
+    // 1. Limites de TAILLE, vérifiées AVANT de lire et d'extraire : un fichier
+    //    hors limites est ignoré sans coût (la raison remonte, l'appelant la
+    //    trace en nommant le fichier).
+    let bytes = fs::metadata(abs).map(|m| m.len() as usize).unwrap_or(0);
+    let content = match fs::read_to_string(abs).or_else(|_| {
+        fs::read(abs).map(|b| String::from_utf8_lossy(&b).to_string())
+    }) {
+        Ok(c) => c,
+        Err(_) => return Ok((0, 0)), // fichier illisible/binaire : rien à indexer
+    };
+    let line_count = content.lines().count();
+    if let Some(reason) = skip_reason_for_limits(bytes, line_count) {
+        return Err(reason);
+    }
     let hash = file_hash(content.as_bytes());
     let mtime = file_mtime(abs);
-    let (nodes, mut edges) = extract_file(rel, &content, extraction);
+    // 2. Limite de TEMPS : l'extraction rend la main à l'échéance et le fichier
+    //    est ignoré (jamais un fichier à moitié extrait présenté comme complet).
+    let (nodes, mut edges, truncated) = extract_file_bounded(rel, &content, extraction, Some(deadline));
+    if truncated {
+        return Err(format!("ignoré : budget d'extraction de {FILE_INDEX_BUDGET_MS} ms dépassé"));
+    }
     // `graph_include_calls=false` → on ne stocke pas les arêtes `calls`
     // (allègement du sous-graphe injecté → économie de tokens).
     if !include_calls {
@@ -951,6 +1185,7 @@ fn refresh_cross_file_imports(conn: &Connection, files: &HashSet<String>) -> Res
 }
 
 fn incremental_refresh(conn: &Connection, project_path: &str, max_files: usize, extraction: &str, include_calls: bool) {
+    let global = Deadline::after_ms(TOTAL_INDEX_BUDGET_MS);
     let root = Path::new(project_path);
     let disk_files = walk_project(root);
     let disk_set: HashSet<&str> = disk_files.iter().map(|(r, _)| r.as_str()).collect();
@@ -979,8 +1214,15 @@ fn incremental_refresh(conn: &Connection, project_path: &str, max_files: usize, 
         .collect();
     to_refresh.sort_by(|a, b| b.2.cmp(&a.2));
     for (rel, abs, _) in to_refresh.into_iter().take(max_files) {
-        if let Err(e) = index_file_graph(conn, &rel, &abs, extraction, include_calls) {
-            eprintln!("[code-graph] refresh skip {rel}: {e}");
+        if global.expired() {
+            graph_log(project_path, &format!(
+                "refresh : budget total de {TOTAL_INDEX_BUDGET_MS} ms dépassé, fichier non indexé : {rel}"
+            ));
+            break;
+        }
+        let file_deadline = Deadline::after_ms(FILE_INDEX_BUDGET_MS).earliest(global);
+        if let Err(e) = index_file_graph(conn, &rel, &abs, extraction, include_calls, file_deadline) {
+            graph_log(project_path, &format!("refresh {rel} {e}"));
         }
     }
     // Recréer les arêtes inter-fichiers d'import (les fichiers ont pu changer).
@@ -1397,80 +1639,114 @@ fn build_graph_wiki_inner(project_path: &str) -> Result<String, String> {
     Ok(".pilot/graph-wiki".to_string())
 }
 
-// ── Commandes Tauri (sync) ───────────────────────────────────────────────────
+// ── Commandes Tauri ──
+//
+// TOUTES `async` + `spawn_blocking` : en Tauri v2 une commande non `async`
+// s'exécute sur le FIL PRINCIPAL (boucle d'événements de la fenêtre) — une
+// extraction longue y gelait la fenêtre ET empêchait toute autre commande
+// (dont le lancement d'un agent) de s'exécuter. Aucun travail bloquant de ce
+// module ne touche plus le fil principal.
+
+fn join_err(what: &str, e: tauri::Error) -> String {
+    format!("code-graph: {what} interrompu: {e}")
+}
 
 /// Status du graphe (via projet).
 #[tauri::command]
-pub fn graph_status(project_path: String) -> Result<GraphStatus, String> {
-    Ok(graph_status_inner(&project_path))
+pub async fn graph_status(project_path: String) -> Result<GraphStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || graph_status_inner(&project_path))
+        .await
+        .map_err(|e| join_err("statut", e))
 }
 
-/// Build complet (rebuild). Sync → threadpool Tauri, n'fige pas l'UI.
+/// Build complet (rebuild).
 #[tauri::command]
-pub fn build_code_graph(app: AppHandle, project_path: String) -> Result<GraphBuildStats, String> {
-    build_graph_blocking(&app, &project_path)
+pub async fn build_code_graph(app: AppHandle, project_path: String) -> Result<GraphBuildStats, String> {
+    tauri::async_runtime::spawn_blocking(move || build_graph_blocking(&app, &project_path))
+        .await
+        .map_err(|e| join_err("construction", e))?
 }
 
 /// Query graphe : sous-graphe pertinent au prompt, borné par budget.
 #[tauri::command]
-pub fn query_code_graph(project_path: String, prompt: String, budget_tokens: u32) -> Result<QueryGraphResult, String> {
+pub async fn query_code_graph(project_path: String, prompt: String, budget_tokens: u32) -> Result<QueryGraphResult, String> {
     let budget = if budget_tokens == 0 { DEFAULT_BUDGET } else { budget_tokens as usize };
-    query_graph_blocking(&project_path, &prompt, budget)
+    tauri::async_runtime::spawn_blocking(move || query_graph_blocking(&project_path, &prompt, budget))
+        .await
+        .map_err(|e| join_err("requête", e))?
 }
 
 /// Explain : voisins d'un nœud (via label).
 #[tauri::command]
-pub fn graph_explain(project_path: String, node: String) -> Result<String, String> {
-    let dbp = db_path(&project_path);
-    if !dbp.exists() { return Ok("[graphe] index absent (lancer la construction)".into()); }
-    let conn = open_db(&dbp)?;
-    let (nodes, edges) = load_graph(&conn);
-    let adj = build_adjacency(&edges);
-    Ok(explain_block(&nodes, &adj, &node))
+pub async fn graph_explain(project_path: String, node: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dbp = db_path(&project_path);
+        if !dbp.exists() { return Ok("[graphe] index absent (lancer la construction)".into()); }
+        let conn = open_db(&dbp)?;
+        let (nodes, edges) = load_graph(&conn);
+        let adj = build_adjacency(&edges);
+        Ok(explain_block(&nodes, &adj, &node))
+    })
+    .await
+    .map_err(|e| join_err("explication", e))?
 }
 
 /// Affected : analyse d'impact (traversée inverse).
 #[tauri::command]
-pub fn graph_affected(project_path: String, node: String, depth: Option<u32>) -> Result<String, String> {
-    let dbp = db_path(&project_path);
-    if !dbp.exists() { return Ok("[graphe] index absent (lancer la construction)".into()); }
-    let conn = open_db(&dbp)?;
-    let (nodes, edges) = load_graph(&conn);
-    let adj = build_adjacency(&edges);
-    Ok(affected_block(&nodes, &adj, &node, depth.unwrap_or(2) as usize))
+pub async fn graph_affected(project_path: String, node: String, depth: Option<u32>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dbp = db_path(&project_path);
+        if !dbp.exists() { return Ok("[graphe] index absent (lancer la construction)".into()); }
+        let conn = open_db(&dbp)?;
+        let (nodes, edges) = load_graph(&conn);
+        let adj = build_adjacency(&edges);
+        Ok(affected_block(&nodes, &adj, &node, depth.unwrap_or(2) as usize))
+    })
+    .await
+    .map_err(|e| join_err("impact", e))?
 }
 
 /// Path : plus court chemin entre deux nœuds.
 #[tauri::command]
-pub fn graph_path(project_path: String, from: String, to: String) -> Result<String, String> {
-    let dbp = db_path(&project_path);
-    if !dbp.exists() { return Ok("[graphe] index absent (lancer la construction)".into()); }
-    let conn = open_db(&dbp)?;
-    let (nodes, edges) = load_graph(&conn);
-    let adj = build_adjacency(&edges);
-    Ok(path_block(&nodes, &adj, &from, &to))
+pub async fn graph_path(project_path: String, from: String, to: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dbp = db_path(&project_path);
+        if !dbp.exists() { return Ok("[graphe] index absent (lancer la construction)".into()); }
+        let conn = open_db(&dbp)?;
+        let (nodes, edges) = load_graph(&conn);
+        let adj = build_adjacency(&edges);
+        Ok(path_block(&nodes, &adj, &from, &to))
+    })
+    .await
+    .map_err(|e| join_err("chemin", e))?
 }
 
 /// Wiki (mode B) : génère `.pilot/graph-wiki/` (index + god-nodes).
 #[tauri::command]
-pub fn build_graph_wiki(project_path: String) -> Result<String, String> {
-    build_graph_wiki_inner(&project_path)
+pub async fn build_graph_wiki(project_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || build_graph_wiki_inner(&project_path))
+        .await
+        .map_err(|e| join_err("wiki", e))?
 }
 
 /// Export complet du graphe (nœuds + arêtes) pour la visualisation 2D
 /// (onglet Graphe). Retourne un objet vide si le graphe est absent.
 #[tauri::command]
-pub fn graph_export(project_path: String) -> Result<GraphExport, String> {
-    let dbp = db_path(&project_path);
-    if !dbp.exists() {
-        return Ok(GraphExport { nodes: Vec::new(), edges: Vec::new() });
-    }
-    let conn = open_db(&dbp)?;
-    let (nodes, edges) = load_graph(&conn);
-    Ok(GraphExport {
-        nodes: nodes.into_iter().map(|(id, label, kind, path, line)| GraphNodeView { id, label, kind, path, line }).collect(),
-        edges: edges.into_iter().map(|(source, target, relation, confidence, path)| GraphEdgeView { source, target, relation, confidence, path }).collect(),
+pub async fn graph_export(project_path: String) -> Result<GraphExport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dbp = db_path(&project_path);
+        if !dbp.exists() {
+            return Ok(GraphExport { nodes: Vec::new(), edges: Vec::new() });
+        }
+        let conn = open_db(&dbp)?;
+        let (nodes, edges) = load_graph(&conn);
+        Ok(GraphExport {
+            nodes: nodes.into_iter().map(|(id, label, kind, path, line)| GraphNodeView { id, label, kind, path, line }).collect(),
+            edges: edges.into_iter().map(|(source, target, relation, confidence, path)| GraphEdgeView { source, target, relation, confidence, path }).collect(),
+        })
     })
+    .await
+    .map_err(|e| join_err("export", e))?
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -1538,6 +1814,113 @@ mod tests {
         let (nodes, edges) = extract_v1("README.md", content);
         assert!(nodes.iter().filter(|n| n.kind == "import").count() >= 2);
         assert!(edges.iter().any(|e| e.relation == "references"));
+    }
+
+    /// Lance `extract_v1` sur un Markdown dans un fil séparé, avec une borne
+    /// stricte : rend le résultat si l'extraction TERMINE en moins d'une
+    /// seconde, panique proprement sinon.
+    ///
+    /// Sur l'ancien code (avancement `line.find(&t)` calculé sur la ligne
+    /// entière), la branche `"md"` bouclait à l'infini : le fil ne rendait
+    /// jamais la main et ce garde transforme l'interblocage en ÉCHEC DE TEST
+    /// explicite au lieu d'un `cargo test` qui ne se termine jamais.
+    fn extract_markdown_bounded(name: &str, content: &str) -> (Vec<NodeDef>, Vec<EdgeDef>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Chemin Markdown réel : `detect_lang` doit rendre `"md"` pour que la
+        // branche des liens soit exercée (le nom du cas ne sert qu'aux messages).
+        let body = content.to_string();
+        std::thread::Builder::new()
+            .name(format!("md-extract-{name}"))
+            .spawn(move || {
+                let started = Instant::now();
+                let out = extract_v1("docs/dictionnaire-donnees.md", &body);
+                let _ = tx.send((out, started.elapsed()));
+            })
+            .expect("fil d'extraction Markdown");
+        let (out, elapsed) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| panic!("extraction Markdown INFINIE (aucun retour) : {name}"));
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "extraction Markdown trop lente ({:?}) : {name}",
+            elapsed
+        );
+        out
+    }
+
+    /// Verrou de l'anti-gel Markdown (2026-11-21) : les trois formes qui
+    /// faisaient boucler la boucle infinie de `extract_v1` (branche `"md"`)
+    /// doivent TERMINER en moins d'une seconde ET rendre un résultat non vide.
+    ///
+    ///  - (a) un lien d'ancre `[x](#section)` (cible vide après découpe sur `#` :
+    ///    `line.find("") == 0` à chaque tour) ;
+    ///  - (b) deux liens vers la MÊME cible ;
+    ///  - (c) une cible DÉJÀ citée en clair avant le lien (`line.find(&t)`
+    ///    renvoyait alors une position antérieure au `rest` courant).
+    #[test]
+    fn extract_markdown_links_terminent_meme_avec_ancre_et_doublons() {
+        // Nom du cas, contenu, nombre attendu de nœuds `import` (dédupliqués),
+        // nombre attendu d'arêtes `references`.
+        let cases: Vec<(&str, &str, usize, usize)> = vec![
+            // (a) ancre seule : cible vide après découpe sur `#` → ignorée.
+            (
+                "lien d'ancre",
+                "Voir [la section](#section-donnees) du tableau.\n",
+                0,
+                0,
+            ),
+            // (b) deux liens vers la même cible : UN nœud, DEUX arêtes.
+            (
+                "deux liens vers la meme cible",
+                "Voir [index](docs/dictionnaire-donnees.md) et aussi [donnees](docs/dictionnaire-donnees.md).\n",
+                1,
+                2,
+            ),
+            // (c) cible déjà citée en clair AVANT le lien.
+            (
+                "cible deja citee avant le lien",
+                "Le fichier `docs/dictionnaire-donnees.md` puis [lien](docs/dictionnaire-donnees.md) fin.\n",
+                1,
+                1,
+            ),
+            // Les trois formes réunies, comme le vrai déclencheur
+            // (docs/dictionnaire-donnees.md : liens d'ancre + cible citée
+            // en clair + mêmes cibles répétées dans un tableau).
+            (
+                "les trois ensemble",
+                "# Dictionnaire des donnees\n\n\
+                 Aller a [l'ancre](#section-donnees).\n\n\
+                 | Colonne | Reference |\n|---|---|\n\
+                 | `docs/dictionnaire-donnees.md` | [dictionnaire](docs/dictionnaire-donnees.md) puis [encore](docs/dictionnaire-donnees.md) |\n",
+                1,
+                2,
+            ),
+            // Liens externes / mailto / ancre : aucun nœud inventé.
+            (
+                "liens ignores",
+                "[a](docs/x.md) [b](docs/x.md) [c](#ancre) [d](https://exemple.fr) [e](mailto:a@b.c)\n",
+                1,
+                2,
+            ),
+        ];
+
+        for (name, content, want_imports, want_refs) in cases {
+            let (nodes, edges) = extract_markdown_bounded(name, content);
+            // Le nœud `file` est toujours en tête : un résultat vide signalerait
+            // une extraction qui n'a rien produit.
+            assert!(!nodes.is_empty(), "aucun nœud pour le cas « {name} »");
+            assert_eq!(nodes[0].kind, "file", "cas « {name} » : nœud file absent");
+            assert_eq!(
+                nodes.iter().filter(|n| n.kind == "import").count(),
+                want_imports,
+                "cas « {name} » : nombre de nœuds import"
+            );
+            assert_eq!(
+                edges.iter().filter(|e| e.relation == "references").count(),
+                want_refs,
+                "cas « {name} » : nombre d'arêtes references"
+            );
+        }
     }
 
     #[test]

@@ -1799,12 +1799,26 @@ export async function createAgentPi(container, resumed = false, agentId = "defau
             }
             // Code Graph (spec_code_graph.md) : graphe structurel, une fois par session.
             // Mode A : sous-graphe scoré au prompt. Mode B : wiki interrogeable.
+            //
+            // CEINTURE-BRETELLES ANTI-GEL (2026-11-21) : l'indexation du graphe ne
+            // doit JAMAIS retenir le lancement de l'agent. On borne l'attente
+            // (l'attente du contexte projet juste au-dessus est déjà bornée de la
+            // même façon) ; au-delà, le prompt part SANS graphe et un
+            // avertissement est écrit — l'agent démarre toujours.
             if (config.code_graph_enabled !== false && !state.graphInjected) {
-              const graphBlock = await buildGraphBlock(window._pilotProjectPath, text, {
-                enabled: true,
-                injectModeA: config.graph_inject_mode_a !== false,
-                budgetTokens: config.graph_budget_tokens || 4000,
-                injectModeB: config.graph_inject_mode_b !== false,
+              const graphBlock = await Promise.race([
+                buildGraphBlock(window._pilotProjectPath, text, {
+                  enabled: true,
+                  injectModeA: config.graph_inject_mode_a !== false,
+                  budgetTokens: config.graph_budget_tokens || 4000,
+                  injectModeB: config.graph_inject_mode_b !== false,
+                }),
+                new Promise((_, reject) => setTimeout(
+                  () => reject(new Error("code-graph timeout (8s)")), 8000
+                )),
+              ]).catch((graphErr) => {
+                console.warn("[agent] graphe de code abandonné (délai dépassé):", graphErr);
+                return "";
               });
               if (graphBlock) {
                 handoffBlocks += graphBlock;
