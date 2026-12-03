@@ -15,7 +15,11 @@
 //
 // Usage :
 //   node scripts/verifier-demarrage.js [options]
-//     --exe <chemin>     exécutable à lancer (défaut : cible release du dépôt)
+//     --exe <chemin>     exécutable à lancer (défaut : recherche unique de
+//                        `garde-demarrage.js` — racine du workspace
+//                        `target/release` D'ABORD, ancien emplacement
+//                        `src-tauri/target/release` ensuite ; le refus nomme
+//                        tous les emplacements essayés — tâche 448)
 //     --version <v>      version concernée (défaut : package.json, vérifié
 //                        contre src-tauri/tauri.conf.json)
 //     --preuve <chemin>  fichier de preuve (défaut : release-notes/demarrage-v<version>.json)
@@ -41,9 +45,11 @@ import {
   OBSERVATION_EXPRESSION,
   cheminPreuveDemarrage,
   decideDemarrage,
+  messageExecutableIntrouvable,
   phraseEchecDemarrage,
   phraseSuccesDemarrage,
   preuveDeDemarrage,
+  trouverExecutableDemarrage,
 } from "../src/js/garde-demarrage.js";
 
 const RACINE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -103,15 +109,19 @@ function versionDuDepot() {
   return { version: vPkg || vConf, raison: "" };
 }
 
-/** Exécutable construit par défaut, selon la plateforme. */
-function exeParDefaut() {
-  if (process.platform === "win32") {
-    return path.join(RACINE, "src-tauri", "target", "release", "pilot.exe");
-  }
-  if (process.platform === "darwin") {
-    return path.join(RACINE, "src-tauri", "target", "release", "bundle", "macos", "Pilot.app", "Contents", "MacOS", "Pilot");
-  }
-  return path.join(RACINE, "src-tauri", "target", "release", "pilot");
+/**
+ * Exécutable construit par défaut. L'ORDRE des emplacements n'est pas décidé
+ * ici : il vient de `trouverExecutableDemarrage` (`src/js/garde-demarrage.js`).
+ * Sans exécutable trouvé, le premier emplacement est rendu (le refus les nomme
+ * tous, avec le geste attendu).
+ */
+function exeParDefaut(racine = RACINE, plateforme = process.platform) {
+  const recherche = trouverExecutableDemarrage({
+    racine,
+    plateforme,
+    existe: (chemin) => existsSync(chemin),
+  });
+  return recherche.exe || recherche.essais[0] || "";
 }
 
 // ── Utilitaires système ─────────────────────────────────────────────────────
@@ -371,13 +381,21 @@ async function main(argv) {
     });
   }
 
-  // 3. L'exécutable doit exister : sinon rien n'a été lancé. Checked BEFORE the
-  // platform so the refusal names the actionable cause on every OS (CI runs on Linux).
-  const exe = path.resolve(opts.exe || exeParDefaut());
-  if (!existsSync(exe)) {
-    return conclure(false, `l'exécutable à lancer est introuvable (« ${exe} ») : construisez l'application puis relancez`, {
-      exe,
-    });
+  // 3. L'exécutable doit exister : sinon rien n'a été lancé. Vérifié AVANT la
+  // plateforme pour nommer la cause actionnable sur tous les OS (la CI tourne
+  // sur Linux). Le chemin par défaut ne vient PAS d'ici : il est cherché dans
+  // l'ordre décidé par `garde-demarrage.js`, et le refus nomme TOUS les
+  // emplacements essayés (tâche 448).
+  const recherche = opts.exe
+    ? { exe: path.resolve(opts.exe), essais: [path.resolve(opts.exe)] }
+    : trouverExecutableDemarrage({
+        racine: RACINE,
+        plateforme: process.platform,
+        existe: (chemin) => existsSync(chemin),
+      });
+  const exe = recherche.exe;
+  if (!exe || !existsSync(exe)) {
+    return conclure(false, messageExecutableIntrouvable({ essais: recherche.essais }), { exe });
   }
 
   // 4. Une plateforme sans protocole de débogage exploitable : on REFUSE.

@@ -114,6 +114,9 @@ Conséquences directes :
 ```bash
 # 1. construire l'application de la version à livrer
 npm run tauri build
+#    l'exécutable est déposé dans target/release/ à la RACINE du dépôt
+#    (workspace Cargo) ; l'ancien src-tauri/target/release/ reste un repli
+#    accepté — ordre décidé dans src/js/garde-demarrage.js, tâche 448
 
 # 2. fermer Pilot (sinon le contrôle refuse : une seule instance)
 # 3. lancer le contrôle : il lance Pilot, regarde l'écran, écrit la preuve

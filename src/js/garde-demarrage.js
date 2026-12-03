@@ -11,14 +11,19 @@
 //     observation absente, partielle ou illisible vaut « pas démarré ») ;
 //   - `verdictPreuveDemarrage` : la preuve de démarrage permet-elle de livrer
 //     cette version ? (absente, ratée, d'une autre version ou périmée ⇒
-//     livraison REFUSÉE — jamais un succès par défaut).
+//     livraison REFUSÉE — jamais un succès par défaut) ;
+//   - `trouverExecutableDemarrage` : OÙ l'exécutable construit est cherché, dans
+//     quel ORDRE (racine du workspace `target/release` d'abord, ancien
+//     emplacement `src-tauri/target/release` ensuite), et la phrase du refus
+//     qui nomme TOUS les emplacements essayés (tâche 448).
 //
 // 100 % PUR : aucun DOM, aucun import Tauri, aucune I/O. Le lancement réel de
 // l'application et l'écriture de la preuve vivent dans
 // `scripts/verifier-demarrage.js`, qui appelle ces décisions sans les recopier.
 //
 // Verrous : `src/js/garde-demarrage.test.js` (décisions) +
-// `scripts/garde-demarrage-chaine.test.js` (chaîne de livraison).
+// `scripts/garde-demarrage-chaine.test.js` (chaîne de livraison) +
+// `scripts/verifier-demarrage-chemin-exe.test.js` (où l'exécutable est cherché).
 
 // ── Valeurs de référence ────────────────────────────────────────────────────
 
@@ -63,6 +68,80 @@ export const GARDE_DEMARRAGE_TAILLE_MIN = 200;
  */
 export function cheminPreuveDemarrage(version) {
   return `${GARDE_DEMARRAGE_PREUVE_DIR}/demarrage-v${String(version || "").trim()}.json`;
+}
+
+// ── Où chercher l'exécutable construit ──────────────────────────────────────
+
+/**
+ * Emplacements de l'exécutable construit, DANS L'ORDRE où on les cherche
+ * (tâche 448). Depuis que le dépôt est un workspace Cargo à la RACINE,
+ * `npm run tauri build` dépose le binaire dans `target/release/` ; l'ancien
+ * emplacement `src-tauri/target/release/` reste accepté comme repli.
+ *
+ * C'est LA seule décision de l'ordre : aucun autre fichier ne compose de
+ * chemin d'exécutable.
+ * @type {readonly string[]}
+ */
+export const GARDE_DEMARRAGE_EXE_DIRS = ["target/release", "src-tauri/target/release"];
+
+/**
+ * Nom (relatif au dossier de compilation) de l'exécutable de la plateforme.
+ * @param {string} plateforme `process.platform` ("win32", "darwin", "linux"…)
+ * @returns {string}
+ */
+export function nomExecutableDemarrage(plateforme = "") {
+  const p = String(plateforme || "");
+  if (p === "win32") return "pilot.exe";
+  if (p === "darwin") return "bundle/macos/Pilot.app/Contents/MacOS/Pilot";
+  return "pilot";
+}
+
+/**
+ * Les chemins essayés, dans l'ordre (`GARDE_DEMARRAGE_EXE_DIRS`). Aucune I/O :
+ * on rend des chemins, on ne regarde pas s'ils existent.
+ * @param {{racine?: string, plateforme?: string}} [p]
+ * @returns {string[]}
+ */
+export function emplacementsExecutableDemarrage({ racine = "", plateforme = "" } = {}) {
+  const sep = plateforme === "win32" ? "\\" : "/";
+  const base = String(racine || "").replace(/[\\/]+$/, "");
+  const nom = nomExecutableDemarrage(plateforme).split("/");
+  return GARDE_DEMARRAGE_EXE_DIRS.map((dossier) =>
+    [base, ...dossier.split("/"), ...nom].filter((morceau) => morceau !== "").join(sep),
+  );
+}
+
+/**
+ * Cherche l'exécutable construit dans l'ordre décidé ci-dessus. `existe` est
+ * FOURNI par l'appelant (`existsSync` au lanceur, un faux disque en test) : ce
+ * module reste sans I/O.
+ * @param {{racine?: string, plateforme?: string, existe?: (chemin: string) => boolean}} [p]
+ * @returns {{exe: string, essais: string[]}} `exe` vide quand aucun n'existe
+ */
+export function trouverExecutableDemarrage({ racine = "", plateforme = "", existe } = {}) {
+  const essais = emplacementsExecutableDemarrage({ racine, plateforme });
+  const trouve = essais.find((chemin) => typeof existe === "function" && existe(chemin) === true);
+  return { exe: trouve || "", essais };
+}
+
+/**
+ * Phrase du refus « exécutable introuvable » : elle nomme TOUS les emplacements
+ * essayés et rappelle le geste attendu (un seul chemin faux fait perdre du
+ * temps à qui cherche pourquoi le contrôle ne trouve rien).
+ * @param {{essais?: string[], exe?: string}} [p]
+ * @returns {string}
+ */
+export function messageExecutableIntrouvable({ essais = [], exe = "" } = {}) {
+  const liste = [
+    ...new Set([...(Array.isArray(essais) ? essais : []), String(exe || "")].filter(Boolean)),
+  ];
+  const ou = liste.length
+    ? `emplacements essayés : ${liste.map((chemin) => `« ${chemin} »`).join(" ; ")}`
+    : "aucun emplacement n'a pu être essayé";
+  return (
+    `l'exécutable à lancer est introuvable (${ou}) : ` +
+    "construisez l'application (« npm run tauri build ») puis relancez"
+  );
 }
 
 // ── Observation de la fenêtre ───────────────────────────────────────────────

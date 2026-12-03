@@ -339,6 +339,21 @@ Tu peux **développer Pilot avec Pilot** : lancer une version **dev** en parall�
 - **Projets partagés** : les projets sont ouverts par chemin, donc tu peux
   ouvrir les mêmes projets dans les deux versions.
 
+**Construire puis vérifier une version avant de la livrer**
+
+- **Construire** : `npm run tauri build`. L'exécutable est déposé à la **racine
+  du dépôt**, dans `target/release/` (Pilot est un espace de travail Cargo à la
+  racine). L'ancien dossier `src-tauri/target/release/` reste accepté comme
+  **repli**.
+- **Vérifier qu'elle démarre vraiment** : ferme Pilot, puis lance
+  `npm run verif:demarrage` **sans argument**. Le contrôle lance l'exécutable
+  construit, attend que l'écran principal s'affiche, et écrit sa preuve dans
+  `release-notes/demarrage-v<version>.json`.
+- **S'il ne trouve pas l'exécutable** : le message nomme **tous** les
+  emplacements essayés et rappelle qu'il faut d'abord construire
+  l'application. Un seul emplacement est donc cherché au bon endroit, dans
+  l'ordre — jamais un chemin deviné.
+
 ---
 
 <!-- HELP-TOPIC:pi-update -->

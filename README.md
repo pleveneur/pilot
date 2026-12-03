@@ -669,7 +669,8 @@ npm run tauri dev
 npm run tauri build
 ```
 
-Les installeurs sont générés dans `src-tauri/target/release/bundle/` :
+Les installeurs sont générés dans `target/release/bundle/` (racine du dépôt :
+Pilot est un espace de travail Cargo) :
 
 | Plateforme | Format |
 |---|---|
