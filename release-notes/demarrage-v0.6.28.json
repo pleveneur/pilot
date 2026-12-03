@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "raison": "l'écran principal est ouvert",
+  "version": "0.6.28",
+  "at": "2026-12-03T11:57:48.617Z",
+  "exe": "G:\\IA_PL\\pilot\\target\\release\\pilot.exe",
+  "duree_ms": 1736,
+  "delai_ms": 90000,
+  "observation": {
+    "url": "http://tauri.localhost/",
+    "etat": "complete",
+    "pret": true,
+    "chargementAffiche": false,
+    "corpsPresent": true,
+    "largeur": 1920,
+    "hauteur": 1050,
+    "tauri": true
+  }
+}
