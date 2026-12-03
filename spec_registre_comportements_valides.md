@@ -74,6 +74,7 @@
 | 33 | Dans l'écran Vocal, la barre du bas n'apparaît que sur un geste de souris : seuls trois gestes l'allument dans tout l'écran, et la parole, l'écoute ou un changement d'état ne peuvent pas la déclencher. | `src/js/vocal-barre-surgit-seulement-par-la-souris.test.js` :: les trois gestes de souris allument le bas, et eux seuls |
 | 34 | Une livraison n'est jamais autorisée par défaut : sans preuve que l'application a VRAIMENT été lancée et que son écran principal s'est ouvert, la version est déclarée RATÉE — et une preuve ratée refuse même quand la tolérance d'absence est posée. | `src/js/garde-demarrage.test.js` :: une preuve qui dit « ça n'a pas démarré » refuse MÊME avec la tolérance |
 | 35 | Un terminal ouvert (terminal intégré ou commande du projet en cours d'exécution) reste ouvert quand on change de projet : même session, même dossier, même contenu. Seule la fermeture de SON onglet le ferme — fermer le projet tue bien son processus. | `src/js/terminaux-restent-ouverts-au-changement-de-projet.test.js` :: un terminal ouvert survit au changement de projet (keepAgents=true) — il n'est ni fermé, ni tué, ni recréé |
+| 36 | Une image ouverte dans un onglet s'affiche à sa taille réelle (1 pixel de l'image = 1 pixel à l'écran) et n'est dézoomée que si elle ne tient pas dans l'onglet, proportions conservées ; une petite image n'est jamais agrandie. | `src/js/image-taille-reelle.test.js` :: une grande image est dézoomée juste assez pour tenir dans l'onglet, proportions gardées |
 
 ## Ce que le garde-fou vérifie
 

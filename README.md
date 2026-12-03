@@ -67,7 +67,7 @@ Pilot se comporte aussi comme un **gestionnaire de projets** : il ouvre plusieur
 - **Markdown** — rendu instantané via `markdown-it` (HTML, liens, tableaux, blocs de code) + **diagrammes Mermaid** (flowchart, sequence, class, ER, Gantt…) avec zoom/pan interactif. Les **liens** de la prévisualisation sont cliquables : un lien interne ouvre le fichier cible dans un onglet, un lien externe (http/https) s'ouvre dans le navigateur, une ancre (`#section`) fait défiler la prévisualisation.
 - **Mode split** (`Ctrl+Shift+E`) : éditeur à gauche, prévisualisation à droite, avec **scroll synchronisé proportionnellement dans les deux sens** (défilement de l'éditeur → la prévisualisation suit, et inversement). La position de scroll est préservée pendant l'édition ; cliquer un titre dans la prévisualisation fait défiler l'éditeur jusqu'à la ligne correspondante.
 - **PDF** — visualisation intégrée avec PDF.js : navigation par page, zoom, téléchargement.
-- **Images** — affichage plein écran avec zoom et ajustement à la fenêtre.
+- **Images** — l'image s'affiche **à sa taille réelle** (1 pixel de l'image = 1 pixel à l'écran) ; si elle est plus grande que l'onglet, elle est **réduite juste assez pour tenir entièrement**, proportions conservées, et **jamais agrandie** si elle est petite. Le réglage se refait seul au redimensionnement de la fenêtre ou de l'onglet ; le **zoom manuel** reste disponible par-dessus (boutons `−` `+`, `⊡` ajuster, `Ctrl+0`).
 - **CSV** — tableau aligné avec en-têtes, numéros de ligne, détection auto du séparateur.
 
 ### Système d'onglets

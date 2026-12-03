@@ -146,6 +146,12 @@ agents** et n'écrit aucun réglage : elle explique, elle ne reconfigure rien.
    liens sont cliquables : un lien interne ouvre le fichier cible dans un onglet,
    un lien externe (http/https) s'ouvre dans le navigateur, une ancre (`#section`)
    fait défiler la prévisualisation.
+   **Une image** s'ouvre **à sa taille réelle** (1 pixel de l'image = 1 pixel à
+   l'écran) ; si elle est plus grande que la zone de l'onglet, elle est
+   **réduite juste assez pour tenir entière**, sans jamais être déformée ni
+   agrandie. Le réglage se refait tout seul quand la fenêtre ou l'onglet change
+   de taille, et le **zoom manuel** reste disponible par-dessus (boutons `−`
+   `+`, `⊡` « ajuster à la fenêtre » ou `Ctrl+0`).
 4. **Sauvegarder** : `Ctrl+S` (sauvegarde auto configurable dans les
    Options). Enregistrer sous : `Ctrl+Shift+S`.
 5. **Fermer un onglet** : `Ctrl+W` ou clic sur la croix de l'onglet. On peut
