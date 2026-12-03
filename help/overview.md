@@ -243,8 +243,9 @@ agents** et n'écrit aucun réglage : elle explique, elle ne reconfigure rien.
   comme un onglet normal.
 - **Il ne se ferme pas quand vous changez de projet** : un terminal ouvert (comme
   une **commande du projet** en cours d'exécution) garde sa session, son dossier
-  de travail et son contenu affiché quand vous basculez sur un autre projet. Il
-  n'est arrêté que par la fermeture de **son** onglet.
+  de travail et son contenu affiché quand vous basculez sur un autre projet — et
+  comme **tous les onglets** ouverts, il n'est arrêté que par la fermeture de
+  **son** onglet (ou par la fermeture du projet).
 <!-- /HELP:terminal -->
 
 <!-- HELP:recherche-outline -->

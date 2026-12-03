@@ -19,7 +19,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
-import { shouldCloseTab } from "./tab-scoping.js";
+import { shouldCloseTab, PROJECT_SWITCH_SURVIVORS } from "./tab-scoping.js";
 import { sliceSource } from "./source-slice.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -54,8 +54,11 @@ describe("Un terminal ouvert ne se ferme pas quand on change de projet", () => {
     // Sur une session complète, AUCUN terminal ne figure parmi les onglets fermés.
     const closed = workspaceTabs().filter((t) => shouldCloseTab(t, true));
     expect(closed.filter((t) => t.mode === "terminal")).toEqual([]);
-    // ... et la bascule ferme toujours ce qu'elle doit fermer (aucun débordement).
-    expect(closed.map((t) => t.mode).sort()).toEqual(["edit", "preview"]);
+    // ... et, depuis la décision 579 (02/12/2026), une bascule ne ferme PLUS RIEN
+    // du tout : les onglets de fichier de l'ancien projet restent eux aussi à
+    // l'écran (verrou frère :
+    // tous-les-onglets-restent-ouverts-au-changement-de-projet.test.js).
+    expect(closed).toEqual([]);
   });
 
   it("un terminal de commande projet en cours d'exécution survit aussi au changement de projet", () => {
@@ -65,18 +68,21 @@ describe("Un terminal ouvert ne se ferme pas quand on change de projet", () => {
   });
 
   it("la décision est prise à UN SEUL endroit : `shouldCloseTab`, aucun second test ailleurs", () => {
-    // La règle nomme le terminal dans la liste des onglets qui traversent une
-    // bascule, et c'est cette liste que la fonction consulte.
+    // La liste des onglets qui traversaient une bascule nomme toujours le
+    // terminal et l'agent : elle garde la trace des deux qui ont motivé la règle.
     const survivants = sliceSource(
       TAB_SCOPING_JS,
-      "const PROJECT_SWITCH_SURVIVORS = new Set([",
+      "export const PROJECT_SWITCH_SURVIVORS = new Set([",
       "]);",
       10,
     );
     expect(survivants).toContain('"terminal"');
     expect(survivants).toContain('"agent"');
+    // Décision 579 : la bascule ne ferme plus AUCUN onglet — c'est `shouldCloseTab`
+    // qui le dit, et elle seule.
     const regle = sliceSource(TAB_SCOPING_JS, "export function shouldCloseTab(", "}", 20);
-    expect(regle).toContain("PROJECT_SWITCH_SURVIVORS");
+    expect(regle).toContain("if (projectSwitch) return false");
+    expect(PROJECT_SWITCH_SURVIVORS.has("terminal")).toBe(true);
 
     // ... et la bascule ne refait pas la décision à la main.
     const activate = sliceSource(

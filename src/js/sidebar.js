@@ -458,9 +458,10 @@ class Sidebar {
       await saveTabSession(this.tabs, cur);
     }
     // Fermer les onglets du projet précédent (sans confirmation pour l'agent).
-    // Multi-projets (T2) : keepAgents=true → les onglets agents restent ouverts
-    // (scopés par projet), seuls les onglets liés à un fichier sont fermés ; les
-    // terminaux ouverts traversent la bascule (décision unique `shouldCloseTab`).
+    // Multi-projets (T2) : keepAgents=true → AUCUN onglet n'est fermé à la bascule
+    // (décision 579) : les onglets agents restent ouverts (scopés par projet), et
+    // les fichiers, PDF, images, CSV et terminaux ouverts traversent la bascule
+    // (décision unique `shouldCloseTab`).
     await this._closeAllTabs(false, true);
 
     // Stocker le chemin du projet pour la résolution des images
@@ -1391,24 +1392,25 @@ class Sidebar {
   async _activateProject(path) {
     try {
       showLoading("Bascule du projet…");
-      // Sauvegarder la session du projet courant et fermer ses onglets
+      // Sauvegarder la session du projet courant (et ne FERMER aucun de ses
+      // onglets : décision 579 — ils restent à l'écran pendant la bascule)
       const cur = window._pilotProjectPath;
       if (cur && cur !== path) {
         await saveTabSession(this.tabs, cur);
         // Multi-projets : « parker » la session de l'agent du projet courant
-        // (garder le processus pi vivant en arrière-plan) avant de fermer ses
-        // onglets. La fermeture de l'onglet agent appelle stop_agent_session,
-        // qui devient un no-op car la session est déjà parkée (plus active) après le parking.
+        // (garder le processus pi vivant en arrière-plan) avant de basculer.
+        // Le parking évite que la fermeture ultérieure d'un onglet agent ne
+        // stoppe réellement la session (elle est déjà parkée, donc inactive).
         const hasAgent = this.tabs.tabs.some((t) => t.mode === "agent");
         if (hasAgent) {
           await invoke("park_agent_session").catch(() => {});
         }
         // `parked=true` : ne pas émettre stop_agent_session pour l'agent (il est
         // parké, pas arrêté) — évite toute course avec start_agent_session.
-        // `keepAgents=true` : les onglets agents restent ouverts (scopés par
-        // projet) — seuls les onglets liés à un fichier sont fermés ; les
-        // TERMINAUX ouverts traversent la bascule (session vivante, décision
-        // unique dans `shouldCloseTab`).
+        // `keepAgents=true` : AUCUN onglet n'est fermé à la bascule (décision 579)
+        // — les onglets agents restent ouverts (scopés par projet) et les fichiers,
+        // PDF, images, CSV et TERMINAUX ouverts traversent la bascule (session
+        // vivante, décision unique dans `shouldCloseTab`).
         await this._closeAllTabs(true, true);
       }
       // Prélixer le projet cible AVANT l'invoke pour que le listener
@@ -1491,14 +1493,14 @@ class Sidebar {
   /**
    * Ferme tous les onglets ouverts (utilisé lors du changement/fermeture de projet).
    * Retourne true si un onglet agent était ouvert (pour le rouvrir ensuite).
-   * Multi-projets (T2) : `keepAgents=true` conserve les onglets agents ouverts
-   * (scopés par projet) lors d'un changement de projet — seuls les onglets liés
-   * à un FICHIER (edit/preview/pdf/image/csv) sont fermés. `close_project` garde
-   * le comportement actuel (ferme tout, keepAgents=false).
-   * Les TERMINAUX (terminal intégré et commandes du projet) traversent aussi la
-   * bascule, en mémoire seulement : la décision est prise une seule fois, par
-   * `shouldCloseTab` (src/js/tab-scoping.js). Un terminal n'est donc fermé que
-   * par la fermeture de son propre onglet, ou par la fermeture du projet.
+   * Multi-projets (T2) : `keepAgents=true` (changement de projet) ne ferme PLUS
+   * AUCUN onglet — décision du propriétaire n° 579 (02/12/2026) : « tous les
+   * onglets ouverts survivent au changement de projet, tels quels », y compris un
+   * fichier de l'ancien projet, un PDF, une image, un CSV… et les TERMINAUX
+   * (session vivante). `close_project` garde `keepAgents=false` : là, tout se
+   * ferme et les PTY sont tués (aucun processus orphelin).
+   * La décision est prise une seule fois, par `shouldCloseTab`
+   * (src/js/tab-scoping.js) : aucun test de mode n'est refait ici.
    */
   async _closeAllTabs(parked = false, keepAgents = false) {
     const hadAgentTab = this.tabs.tabs.some((t) => t.mode === "agent");

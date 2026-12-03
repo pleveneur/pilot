@@ -86,7 +86,20 @@ describe("shouldCloseTab (T2 — keepAgents)", () => {
     expect(shouldCloseTab({ mode: "agents" }, true)).toBe(false);
     expect(shouldCloseTab({ mode: "agents", projectPath: "C:/projA" }, false)).toBe(false);
   });
-  it("ferme toujours les onglets edit même avec keepAgents=true", () => {
-    expect(shouldCloseTab(editTab("a.md"), true)).toBe(true);
+  it("conserve AUSSI les onglets de fichier quand keepAgents=true (décision 579)", () => {
+    // Le propriétaire a tranché le 02/12/2026 : TOUS les onglets ouverts survivent
+    // à une bascule, y compris un fichier appartenant à l'ancien projet. Seule la
+    // FERMETURE du projet (keepAgents=false) ferme ses onglets.
+    expect(shouldCloseTab(editTab("a.md"), true)).toBe(false);
+    expect(shouldCloseTab({ mode: "pdf", path: "C:/projA/doc.pdf" }, true)).toBe(false);
+    expect(shouldCloseTab({ mode: "image", path: "C:/projA/p.png" }, true)).toBe(false);
+    expect(shouldCloseTab({ mode: "csv", path: "C:/projA/d.csv" }, true)).toBe(false);
+    // ... et les onglets d'outils ouverts dans la session suivent la même règle.
+    expect(shouldCloseTab({ mode: "review" }, true)).toBe(false);
+    expect(shouldCloseTab({ mode: "vault" }, true)).toBe(false);
+    expect(shouldCloseTab({ mode: "feedback" }, true)).toBe(false);
+    expect(shouldCloseTab({ mode: "code-graph" }, true)).toBe(false);
+    expect(shouldCloseTab({ mode: "superagent-kanban" }, true)).toBe(false);
+    expect(shouldCloseTab({ mode: "history" }, true)).toBe(false);
   });
 });

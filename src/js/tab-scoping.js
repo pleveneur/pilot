@@ -46,33 +46,39 @@ export function findAgentTab(tabs, agentId, projectPath) {
 // projet (il ne se ferme que par son propre ✕).
 const GLOBAL_TAB_MODES = new Set(["superagent", "dashboard", "gds-admin", "gds-params", "agents", "settings"]);
 
-// Onglets qui TRAVERSENT un CHANGEMENT de projet, sans être ni fermés ni
-// reconstruits :
-//  - `agent` (T2) : les onglets agents sont scopés par projet ; les fermer
-//    couperait le chat des projets quitté / ouvert / d'un troisième.
-//  - `terminal` : un terminal intégré (ou une commande de projet en cours)
-//    n'appartient pas à un projet par nature — il porte une SESSION vivante
-//    (PTY, dossier de travail, contenu affiché). Le fermer à la bascule tuait
-//    silencieusement cette session. Défaut signalé par le propriétaire ; règle :
-//    seule la fermeture de SON onglet ferme un terminal.
-// La fermeture d'un projet (`close_project`) n'est pas un changement de projet :
-// là, `projectSwitch=false`, donc le terminal est bien fermé et son PTY tué
-// (aucun processus orphelin).
-const PROJECT_SWITCH_SURVIVORS = new Set(["agent", "terminal"]);
+// Onglets FERMÉS lors d'une BASCULE de projet (changement de projet actif,
+// ouverture d'un autre projet) : AUCUN.
+//
+// Décision du propriétaire n° 579 (02/12/2026) : « TOUS les onglets ouverts
+// survivent au changement de projet, tels quels » — fichier texte/code, PDF,
+// image, CSV, tableau de bord, graphe, review, coffre, feedback… y compris un
+// fichier appartenant à l'ancien projet. Rien ne se ferme, n'est tué ni recréé
+// en silence lors d'une bascule : seule une action de l'utilisateur ferme un
+// onglet (croix, menu de fermeture).
+//
+// `PROJECT_SWITCH_SURVIVORS` garde la trace des DEUX qui ont motivé la règle et
+// servi de première marche : `agent` (onglets agents scopés par projet) et
+// `terminal` (session vivante : PTY, dossier de travail, contenu affiché). Elle
+// n'est plus un filtre — un mode d'onglet ajouté demain survit donc sans avoir à
+// être déclaré ici.
+export const PROJECT_SWITCH_SURVIVORS = new Set(["agent", "terminal"]);
 
 /**
  * T2 : détermine si un onglet doit être fermé lors d'un changement de projet.
  * `projectSwitch=true` (bascule de projet ou ouverture d'un autre projet) :
- * les onglets agents (scopés par projet) et les terminaux (sessions vivantes)
- * sont conservés ; seuls les onglets liés à un fichier (edit/preview/pdf/image/
- * csv/…) sont fermés. `projectSwitch=false` (fermeture du projet) : tout est
- * fermé, y compris les terminaux (leur PTY est tué). Les onglets
- * transverses/globaux (superagent, dashboard, gds-admin, gds-params, agents,
- * settings) ne sont jamais fermés ici : ils persistent à travers les bascules
- * et les fermetures de projets (ouverts sans projet).
+ * AUCUN onglet n'est fermé (décision 579) — le terminal garde sa session, comme
+ * le fichier, le PDF ou l'image de l'ancien projet.
+ * `projectSwitch=false` (FERMETURE du projet) : tout est fermé, y compris les
+ * terminaux (leur PTY est tué) : aucun processus orphelin, aucun onglet fantôme
+ * pointant vers un projet fermé.
+ * Les onglets transverses/globaux (superagent, dashboard, gds-admin, gds-params,
+ * agents, settings) ne sont jamais fermés ici : ils persistent à travers les
+ * bascules et les fermetures de projets (ouverts sans projet).
  */
 export function shouldCloseTab(tab, projectSwitch) {
   if (GLOBAL_TAB_MODES.has(tab.mode)) return false;
-  if (!projectSwitch) return true;
-  return !PROJECT_SWITCH_SURVIVORS.has(tab.mode);
+  // BASCULE : la liste des modes fermés est VIDE par décision (579).
+  if (projectSwitch) return false;
+  // FERMETURE du projet (close_project).
+  return true;
 }

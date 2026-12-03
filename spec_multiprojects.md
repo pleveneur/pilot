@@ -157,8 +157,9 @@ struct AppState {
   `get_agent_event_channel`) → les événements d'un agent inactif ne polluent pas
   le chat du projet affiché.
 - Au basculement (desktop), `_activateProject` : sauvegarde la session onglets,
-  parke l'agent, ferme les onglets, invoque `set_active_project`, restaure les
-  onglets du projet, rouvre l'onglet agent si le projet en avait un.
+  parke l'agent, **ne ferme aucun onglet** (décision 579), invoque
+  `set_active_project`, restaure les onglets du projet, rouvre l'onglet agent si
+  le projet en avait un.
 - **Onglets agents scopés par projet (T1, 2026-08)** : chaque onglet agent porte
   `tab.projectPath` (le projet auquel il appartient). La recherche d'onglet
   existant se fait par `(projectPath, agentId)` (`findAgentTab`, logique pure
@@ -168,23 +169,28 @@ struct AppState {
   actif (restauration multi-projets T4).
 - **Changement de projet ne ferme plus les agents (T2, 2026-08)** :
   `_closeAllTabs(parked, keepAgents)` — `_activateProject` et `openProjectByPath`
-  passent `keepAgents=true` → les onglets agents restent ouverts (scopés par
-  projet), seuls les onglets **liés à un fichier** (edit/preview/pdf/image/csv)
-  sont fermés. `close_project` garde le comportement actuel (ferme tout,
-  `keepAgents=false`). Le parking explicite de l'agent sortant est conservé.
+  passent `keepAgents=true`. `close_project` garde `keepAgents=false` : là, tout
+  se ferme. Le parking explicite de l'agent sortant est conservé.
   `saveTabSession` ne persiste que les vues agents du projet sauvegardé
   (`t.projectPath === projectPath`).
-- **Un terminal ouvert ne se ferme JAMAIS à la bascule (correctif 2026-11)** :
+- **TOUS les onglets ouverts traversent une bascule (décision 579, 02/12/2026)** :
   `shouldCloseTab(tab, projectSwitch)` de `src/js/tab-scoping.js` — **seul point
-  de décision** — conserve les modes de `PROJECT_SWITCH_SURVIVORS` (`agent` et
-  `terminal`). Un terminal intégré ou une **commande du projet en cours
-  d'exécution** garde donc sa session (PTY, dossier de travail, contenu
-  affiché) quand on change de projet ; il n'est ni fermé, ni tué, ni recréé.
-  Seule la fermeture de **son** onglet le ferme (`closeTab` → `killTerminal`,
-  `src/js/tabs.js`), et `close_project` (`keepAgents=false`) continue de tout
-  fermer : aucun processus orphelin. Verrou :
-  `src/js/terminaux-restent-ouverts-au-changement-de-projet.test.js` →
-  [`docs/rapports/RAPPORT-terminaux-restent-ouverts.md`](docs/rapports/RAPPORT-terminaux-restent-ouverts.md).
+  de décision** — ne ferme **plus rien** quand `projectSwitch=true` : fichier
+  texte/code, aperçu, PDF, image, CSV et onglets d'outils (review, coffre,
+  feedback, graphe, historique, kanban) **de l'ancien projet compris** restent à
+  l'écran, tels quels. Rien n'est fermé, tué ni recréé en silence : seule une
+  action de l'utilisateur ferme un onglet (croix, menu de fermeture). Les deux
+  premiers rescapés le restent (`PROJECT_SWITCH_SURVIVORS` : `agent` et
+  `terminal`, ce dernier gardant sa session — PTY, dossier de travail, contenu
+  affiché). **Distinction nette** : la FERMETURE d'un projet (`close_project`,
+  `keepAgents=false`) ferme bien ses onglets et tue ses PTY — aucun processus
+  orphelin, aucun onglet fantôme. Rien n'est persisté ni recréé pour autant : le
+  comportement est « ça reste à l'écran », pas « ça revient après un
+  redémarrage ». Verrous :
+  `src/js/tous-les-onglets-restent-ouverts-au-changement-de-projet.test.js`
+  (entrée n° 37 du registre) +
+  `src/js/terminaux-restent-ouverts-au-changement-de-projet.test.js` (entrée n° 35)
+  → [`docs/rapports/RAPPORT-tous-les-onglets-conserves.md`](docs/rapports/RAPPORT-tous-les-onglets-conserves.md).
 - **Activation d'un onglet agent d'un autre projet (T3, 2026-08)** : au clic sur
   un onglet agent d'un projet non actif, `_activateTab` bascule d'abord le projet
   actif (`_activateProject` → `set_active_project` + resync), puis re-rend le chat
@@ -435,8 +441,11 @@ automatiquement avec le projet actif).
 - **Voir / basculer** : les projets ouverts sont listés **sous le bouton Projets**
   (toujours visibles, **projet actif en surbrillance avec une coche ✓**). Cliquer sur
   un projet → Pilot
-  sauvegarde les onglets du projet courant, bascule l'affichage, puis restaure les
-  onglets et **la discussion en cours** du projet ciblé.
+  bascule l'affichage et **aucun onglet ne se ferme** : ceux que vous aviez
+  ouverts (fichier, PDF, image, terminal, chat…) restent à l'écran, tels quels,
+  et les onglets propres au projet ciblé sont **rouverts en plus**. Seule la
+  fermeture d'un onglet (sa croix) le ferme ; fermer le **projet**, lui, ferme
+  bien ses onglets.
 - **Fermer** : bouton ✕ à droite d'un projet → son agent est **mis en pause**
   (il n'est **pas tué**) et reprend en revenant sur le projet. Fermer un projet,
   basculer ou en ouvrir un autre **n'arrête jamais un agent en cours** — y compris
