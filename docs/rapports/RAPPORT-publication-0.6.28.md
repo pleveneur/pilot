@@ -155,18 +155,41 @@ produite hors de l'application**, jamais par un agent qu'elle fait tourner.
 
 ---
 
-## 6. Actions de cette reprise
+## 6. Actions de cette reprise — valeurs RÉELLES
 
 1. Contrôles relancés sur l'état exact à étiqueter (§ 3.1, § 3.2) — **verts**.
 2. Cohérence des quatre versions vérifiée (§ 2) — **conforme**.
-3. `release-notes/v0.6.28.md` (version finale, mise en cohérence) et
-   `release-notes/demarrage-v0.6.28.json` (preuve verte) **committés** avec ce
-   rapport, sous la forme d'un commit unique.
-4. `main` **poussé** sur `origin`.
-5. Étiquette `v0.6.28` **créée sur ce commit** et **poussée**.
-6. Le workflow de release prend le relais : création de la Release, fabrication
-   Windows + macOS, signature, puis `latest.json` (donc la mise à jour des
-   installations existantes).
+3. `release-notes/v0.6.28.md` (version finale, mise en cohérence),
+   `release-notes/demarrage-v0.6.28.json` (preuve verte) et ce rapport
+   **committés ensemble** dans un commit unique (vérifié par
+   `git show --stat`) :
+
+   | Élément | Valeur réelle |
+   |---|---|
+   | Commit de publication | **`49b0838`** (`49b083821ff93113ff4511e99345d590e9850cab`) |
+   | Message | `chore: publier la 0.6.28 (changelog final, preuve de demarrage verte, rapport)` |
+   | Fichiers du commit | 3 fichiers, +254 / −4 |
+   | Preuve dans le commit | oui — `git ls-tree -r --name-only HEAD` la liste, `"ok": true`, version `0.6.28` |
+
+4. `main` **poussé** sur `origin` : `git rev-list --left-right --count
+   origin/main...main` → `0  0` (synchronisé).
+5. Étiquette **`v0.6.28`** créée sur `49b0838` et **poussée** :
+
+   | Élément | Valeur réelle |
+   |---|---|
+   | Tag local → commit | `v0.6.28` → `49b0838` ✅ |
+   | Tag sur `origin` | `refs/tags/v0.6.28` = `cdefed5`, cible **`49b0838`** ✅ |
+   | Heure du tag | 2026-12-03, 16:04 (+0400) |
+
+6. **Workflow de release démarré** : run GitHub Actions **`47101727229`**,
+   `event: push`, `headBranch: v0.6.28`, `headSha: 49b0838` — donc bien
+   **notre étiquette**, pas un autre commit. Lancé à `2026-12-03T12:02:40Z`,
+   `status: in_progress`. Jobs au moment du contrôle : `test (ubuntu-22.04)`,
+   `test (windows-latest)` et `test-macos` — c'est le chemin critique normal ;
+   `create-release` puis `build` et `latest-json` suivent. **Attente volontaire
+   arrêtée ici**, comme demandé : la fin des fabrications n'est pas attendue.
+
+Aucun job n'était en échec au moment du contrôle.
 
 **Fichiers volontairement laissés non suivis** (autres chantiers, hors
 publication) : `RAPPORT-banc-essai-gemma4-e4b-code-et-outils.md`,
