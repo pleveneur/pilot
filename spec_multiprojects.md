@@ -169,10 +169,22 @@ struct AppState {
 - **Changement de projet ne ferme plus les agents (T2, 2026-08)** :
   `_closeAllTabs(parked, keepAgents)` — `_activateProject` et `openProjectByPath`
   passent `keepAgents=true` → les onglets agents restent ouverts (scopés par
-  projet), seuls les onglets edit/preview/terminal sont fermés. `close_project`
-  garde le comportement actuel (ferme tout, `keepAgents=false`). Le parking
-  explicite de l'agent sortant est conservé. `saveTabSession` ne persiste que les
-  vues agents du projet sauvegardé (`t.projectPath === projectPath`).
+  projet), seuls les onglets **liés à un fichier** (edit/preview/pdf/image/csv)
+  sont fermés. `close_project` garde le comportement actuel (ferme tout,
+  `keepAgents=false`). Le parking explicite de l'agent sortant est conservé.
+  `saveTabSession` ne persiste que les vues agents du projet sauvegardé
+  (`t.projectPath === projectPath`).
+- **Un terminal ouvert ne se ferme JAMAIS à la bascule (correctif 2026-11)** :
+  `shouldCloseTab(tab, projectSwitch)` de `src/js/tab-scoping.js` — **seul point
+  de décision** — conserve les modes de `PROJECT_SWITCH_SURVIVORS` (`agent` et
+  `terminal`). Un terminal intégré ou une **commande du projet en cours
+  d'exécution** garde donc sa session (PTY, dossier de travail, contenu
+  affiché) quand on change de projet ; il n'est ni fermé, ni tué, ni recréé.
+  Seule la fermeture de **son** onglet le ferme (`closeTab` → `killTerminal`,
+  `src/js/tabs.js`), et `close_project` (`keepAgents=false`) continue de tout
+  fermer : aucun processus orphelin. Verrou :
+  `src/js/terminaux-restent-ouverts-au-changement-de-projet.test.js` →
+  [`docs/rapports/RAPPORT-terminaux-restent-ouverts.md`](docs/rapports/RAPPORT-terminaux-restent-ouverts.md).
 - **Activation d'un onglet agent d'un autre projet (T3, 2026-08)** : au clic sur
   un onglet agent d'un projet non actif, `_activateTab` bascule d'abord le projet
   actif (`_activateProject` → `set_active_project` + resync), puis re-rend le chat

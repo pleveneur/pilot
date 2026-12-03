@@ -235,6 +235,10 @@ agents** et n'écrit aucun réglage : elle explique, elle ne reconfigure rien.
   Pilot (ex: `cargo`) soient trouvées.
 - Le terminal reste indépendant de l'éditeur ; on peut l'ouvrir et le fermer
   comme un onglet normal.
+- **Il ne se ferme pas quand vous changez de projet** : un terminal ouvert (comme
+  une **commande du projet** en cours d'exécution) garde sa session, son dossier
+  de travail et son contenu affiché quand vous basculez sur un autre projet. Il
+  n'est arrêté que par la fermeture de **son** onglet.
 <!-- /HELP:terminal -->
 
 <!-- HELP:recherche-outline -->

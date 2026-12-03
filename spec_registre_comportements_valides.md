@@ -73,6 +73,7 @@
 | 32 | Un sujet reporté sans date n'est plus un état valide : l'assistant ne peut plus créer une tâche « à trancher » sans échéance, et le refus nomme le marqueur et la sortie (une date, ou une clôture explicite). | `src/js/regles-communes-assistants.test.js` :: refuse la création d'une tâche reportée sans date (porte visible) |
 | 33 | Dans l'écran Vocal, la barre du bas n'apparaît que sur un geste de souris : seuls trois gestes l'allument dans tout l'écran, et la parole, l'écoute ou un changement d'état ne peuvent pas la déclencher. | `src/js/vocal-barre-surgit-seulement-par-la-souris.test.js` :: les trois gestes de souris allument le bas, et eux seuls |
 | 34 | Une livraison n'est jamais autorisée par défaut : sans preuve que l'application a VRAIMENT été lancée et que son écran principal s'est ouvert, la version est déclarée RATÉE — et une preuve ratée refuse même quand la tolérance d'absence est posée. | `src/js/garde-demarrage.test.js` :: une preuve qui dit « ça n'a pas démarré » refuse MÊME avec la tolérance |
+| 35 | Un terminal ouvert (terminal intégré ou commande du projet en cours d'exécution) reste ouvert quand on change de projet : même session, même dossier, même contenu. Seule la fermeture de SON onglet le ferme — fermer le projet tue bien son processus. | `src/js/terminaux-restent-ouverts-au-changement-de-projet.test.js` :: un terminal ouvert survit au changement de projet (keepAgents=true) — il n'est ni fermé, ni tué, ni recréé |
 
 ## Ce que le garde-fou vérifie
 

@@ -93,6 +93,11 @@ square-terminal**).
 - **Lancer** : cliquez sur une commande → elle se lance dans le dossier configuré dans un **onglet terminal** (titre = nom de la commande), et la **sortie (temps réel)** s'affiche dans cet onglet. La liste des commandes se ferme. Vous pouvez continuer à travailler pendant l'exécution.
 - **Relancer** : cliquez à nouveau sur la même commande → Pilot **bascule sur l'onglet déjà ouvert** (sans relancer le process).
 - **Fermer** : fermez l'onglet pour **arrêter la commande** (comme un terminal intégré).
+- **Changer de projet ne ferme plus rien** : un onglet terminal déjà ouvert —
+  **terminal intégré** ou **commande du projet en cours d'exécution** — reste
+  ouvert quand vous basculez sur un autre projet : même session, même dossier de
+  travail, même sortie affichée. Seule la fermeture de **son** onglet arrête la
+  commande (aucun processus laissé en arrière-plan).
 - Les commandes sont **propres à chaque projet** (fichier `.pilot/commands.json`,
   versionnable avec le projet).
 <!-- /HELP:commands -->

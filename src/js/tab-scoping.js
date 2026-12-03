@@ -46,16 +46,33 @@ export function findAgentTab(tabs, agentId, projectPath) {
 // projet (il ne se ferme que par son propre ✕).
 const GLOBAL_TAB_MODES = new Set(["superagent", "dashboard", "gds-admin", "gds-params", "agents", "settings"]);
 
+// Onglets qui TRAVERSENT un CHANGEMENT de projet, sans être ni fermés ni
+// reconstruits :
+//  - `agent` (T2) : les onglets agents sont scopés par projet ; les fermer
+//    couperait le chat des projets quitté / ouvert / d'un troisième.
+//  - `terminal` : un terminal intégré (ou une commande de projet en cours)
+//    n'appartient pas à un projet par nature — il porte une SESSION vivante
+//    (PTY, dossier de travail, contenu affiché). Le fermer à la bascule tuait
+//    silencieusement cette session. Défaut signalé par le propriétaire ; règle :
+//    seule la fermeture de SON onglet ferme un terminal.
+// La fermeture d'un projet (`close_project`) n'est pas un changement de projet :
+// là, `projectSwitch=false`, donc le terminal est bien fermé et son PTY tué
+// (aucun processus orphelin).
+const PROJECT_SWITCH_SURVIVORS = new Set(["agent", "terminal"]);
+
 /**
  * T2 : détermine si un onglet doit être fermé lors d'un changement de projet.
- * `keepAgents=true` conserve les onglets agents (scopés par projet) ; seuls les
- * onglets edit/preview/terminal sont fermés. Les onglets transverses/globaux
- * (superagent, dashboard, gds-admin, gds-params, agents, settings) ne sont
- * jamais fermés ici : ils persistent à travers les bascules et les fermetures
- * de projets (ouverts sans projet).
+ * `projectSwitch=true` (bascule de projet ou ouverture d'un autre projet) :
+ * les onglets agents (scopés par projet) et les terminaux (sessions vivantes)
+ * sont conservés ; seuls les onglets liés à un fichier (edit/preview/pdf/image/
+ * csv/…) sont fermés. `projectSwitch=false` (fermeture du projet) : tout est
+ * fermé, y compris les terminaux (leur PTY est tué). Les onglets
+ * transverses/globaux (superagent, dashboard, gds-admin, gds-params, agents,
+ * settings) ne sont jamais fermés ici : ils persistent à travers les bascules
+ * et les fermetures de projets (ouverts sans projet).
  */
-export function shouldCloseTab(tab, keepAgents) {
+export function shouldCloseTab(tab, projectSwitch) {
   if (GLOBAL_TAB_MODES.has(tab.mode)) return false;
-  if (keepAgents && tab.mode === "agent") return false;
-  return true;
+  if (!projectSwitch) return true;
+  return !PROJECT_SWITCH_SURVIVORS.has(tab.mode);
 }

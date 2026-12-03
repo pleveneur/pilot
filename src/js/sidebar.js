@@ -459,7 +459,8 @@ class Sidebar {
     }
     // Fermer les onglets du projet précédent (sans confirmation pour l'agent).
     // Multi-projets (T2) : keepAgents=true → les onglets agents restent ouverts
-    // (scopés par projet), seuls les onglets edit/preview/terminal sont fermés.
+    // (scopés par projet), seuls les onglets liés à un fichier sont fermés ; les
+    // terminaux ouverts traversent la bascule (décision unique `shouldCloseTab`).
     await this._closeAllTabs(false, true);
 
     // Stocker le chemin du projet pour la résolution des images
@@ -1405,7 +1406,9 @@ class Sidebar {
         // `parked=true` : ne pas émettre stop_agent_session pour l'agent (il est
         // parké, pas arrêté) — évite toute course avec start_agent_session.
         // `keepAgents=true` : les onglets agents restent ouverts (scopés par
-        // projet) — seuls les onglets edit/preview/terminal sont fermés.
+        // projet) — seuls les onglets liés à un fichier sont fermés ; les
+        // TERMINAUX ouverts traversent la bascule (session vivante, décision
+        // unique dans `shouldCloseTab`).
         await this._closeAllTabs(true, true);
       }
       // Prélixer le projet cible AVANT l'invoke pour que le listener
@@ -1489,9 +1492,13 @@ class Sidebar {
    * Ferme tous les onglets ouverts (utilisé lors du changement/fermeture de projet).
    * Retourne true si un onglet agent était ouvert (pour le rouvrir ensuite).
    * Multi-projets (T2) : `keepAgents=true` conserve les onglets agents ouverts
-   * (scopés par projet) lors d'un changement de projet — seuls les onglets
-   * edit/preview/terminal sont fermés. `close_project` garde le comportement
-   * actuel (ferme tout, keepAgents=false).
+   * (scopés par projet) lors d'un changement de projet — seuls les onglets liés
+   * à un FICHIER (edit/preview/pdf/image/csv) sont fermés. `close_project` garde
+   * le comportement actuel (ferme tout, keepAgents=false).
+   * Les TERMINAUX (terminal intégré et commandes du projet) traversent aussi la
+   * bascule, en mémoire seulement : la décision est prise une seule fois, par
+   * `shouldCloseTab` (src/js/tab-scoping.js). Un terminal n'est donc fermé que
+   * par la fermeture de son propre onglet, ou par la fermeture du projet.
    */
   async _closeAllTabs(parked = false, keepAgents = false) {
     const hadAgentTab = this.tabs.tabs.some((t) => t.mode === "agent");
