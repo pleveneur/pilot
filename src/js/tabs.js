@@ -10,6 +10,14 @@ import { createPdfPreview } from "./pdf-preview.js";
 import { createImageViewer } from "./image-viewer.js";
 import { createCsvPreview } from "./csv-preview.js";
 import { createTerminal, killTerminal } from "./terminal.js";
+import {
+  terminalTabLabel,
+  terminalTabIcon,
+  truncateTerminalLabel,
+  projectNameFromPath,
+  nextTerminalFallbackIndex,
+  nextTerminalCommandWord,
+} from "./terminal-tab-label.js";
 import { createAgentPi, renderMessageHistory, activateAgentTab } from "./agent-pi.js";
 import { agentDisplayLabel, getPiHealthSync, checkPiHealth } from "./backend-info.js";
 import { createReview } from "./review.js";
@@ -1332,12 +1340,33 @@ export class TabsManager {
    */
   async _openTerminal(label, runDefault = false) {
     const id = ++tabIdCounter;
-    const tab = new Tab(id, "", label || "Terminal", "terminal");
+    // Nom d'onglet (décision `src/js/terminal-tab-label.js`) : le premier mot de
+    // la commande lancée, puis le nom du projet AUQUEL APPARTIENT ce terminal
+    // (figé ici à la création : il ne suit jamais le projet actif). Sans aucune
+    // commande, le repli est NUMÉROTÉ par projet, pour que deux terminaux du
+    // même projet ne portent jamais le même nom. Un terminal d'agent (π) garde
+    // son libellé : il n'est pas un terminal de commande.
+    const isAgentTerminal = !!runDefault;
+    const terminalProjectName = projectNameFromPath(window._pilotProjectPath || "");
+    const terminalFallbackIndex = isAgentTerminal
+      ? 0
+      : nextTerminalFallbackIndex(
+          this.tabs
+            .filter((t) => t.mode === "terminal" && !t.isAgentTerminal && t.terminalFallbackIndex)
+            .map((t) => t.terminalFallbackIndex)
+        );
+    const initialLabel = isAgentTerminal
+      ? label || "Agent"
+      : terminalTabLabel({ projectName: terminalProjectName, fallbackIndex: terminalFallbackIndex }).full;
+    const tab = new Tab(id, "", initialLabel, "terminal");
+    tab.terminalProjectName = terminalProjectName;
+    tab.terminalFallbackIndex = terminalFallbackIndex;
+    tab.terminalCommandWord = "";
 
     tab.wrapper = document.createElement("div");
     tab.wrapper.className = "editor-wrapper";
     tab.wrapper.style.display = "none";
-    tab.isAgentTerminal = runDefault;
+    tab.isAgentTerminal = isAgentTerminal;
 
     this.container.appendChild(tab.wrapper);
     this.tabs.push(tab);
@@ -1346,7 +1375,17 @@ export class TabsManager {
 
     // Lancer le terminal intégré
     try {
-      const result = await createTerminal(tab.wrapper, "", runDefault);
+      const onCommandLine = isAgentTerminal
+        ? null
+        : (line) => {
+            // Une commande TERMINÉE ne remet pas « Terminal » : la dernière
+            // commande lancée reste le repère (`nextTerminalCommandWord`).
+            const mot = nextTerminalCommandWord(tab.terminalCommandWord, line);
+            if (mot === tab.terminalCommandWord) return;
+            tab.terminalCommandWord = mot;
+            this._refreshTerminalTabLabel(tab);
+          };
+      const result = await createTerminal(tab.wrapper, "", runDefault, null, onCommandLine);
       tab.view = result.wrapper;
       tab.terminal = result.terminal;
       tab.terminalId = result.terminalId;
@@ -1356,6 +1395,31 @@ export class TabsManager {
     } catch (e) {
       tab.wrapper.innerHTML = `<div style="padding:2em;color:var(--danger);">❌ Erreur terminal: ${e}</div>`;
     }
+  }
+
+  /**
+   * Met à jour le libellé d'un onglet terminal — SEUL écrivain de cette
+   * étiquette à l'écran (décision pure `src/js/terminal-tab-label.js`).
+   *
+   * Appelé quand une commande vient d'être lancée (touche Entrée), jamais
+   * pendant la frappe : le nom ne clignote pas. `tab.name` porte TOUJOURS le nom
+   * complet ; l'onglet en affiche la version tronquée, et `btn.title` (la bulle
+   * au survol) porte le nom complet.
+   * @param {Tab} tab
+   */
+  _refreshTerminalTabLabel(tab) {
+    if (!tab || tab.mode !== "terminal" || tab.isAgentTerminal) return;
+    const label = terminalTabLabel({
+      commandWord: tab.terminalCommandWord,
+      projectName: tab.terminalProjectName,
+      fallbackIndex: tab.terminalFallbackIndex,
+    });
+    tab.name = label.full;
+    const btn = this.tabBar.querySelector(`[data-tab-id="${tab.id}"]`);
+    if (!btn) return;
+    const nameSpan = btn.querySelector(".tab-name");
+    if (nameSpan) nameSpan.textContent = terminalTabIcon(tab) + label.display;
+    btn.title = label.title;
   }
 
   /**
@@ -1380,6 +1444,9 @@ export class TabsManager {
     const id = ++tabIdCounter;
     const tab = new Tab(id, "", label, "terminal");
     tab.projectCommandId = cmd.id;
+    // Projet PROPRIÉTAIRE de l'onglet (figé ici) : la commande du projet #29
+    // garde son nom (« Tests »…), mais l'infobulle ne dépend pas du projet actif.
+    tab.terminalProjectName = projectNameFromPath(window._pilotProjectPath || "");
 
     tab.wrapper = document.createElement("div");
     tab.wrapper.className = "editor-wrapper";
@@ -3032,22 +3099,35 @@ export class TabsManager {
     btn.className = `tab${tab.mode === "preview" || tab.mode === "pdf" ? " preview" : ""}${special ? " tab-special" : ""}${tab.mode === "superagent" ? " tab-superagent" : ""}${tab.mode === "dashboard" ? " tab-dashboard" : ""}`;
     btn.dataset.tabId = tab.id;
 
+    // Onglet terminal : l'infobulle porte TOUJOURS le nom complet, jamais la
+    // version tronquée — « npm install --dev / pilot » reste lisible au survol.
+    if (tab.mode === "terminal" && tab.name) {
+      btn.title = tab.name;
+    }
+
     // Personnage actif (Présences) : quand `portrait.png` existe, l'onglet 🧭
     // porte le PORTRAIT à la place de son icône habituelle ; sinon rien ne
     // change. Le nom, lui, est déjà dans `tab.name` (superAgentDisplayLabel()).
     // Aucun état nouveau ici : le portrait vient de assistant-persona.js.
     const superPortrait = tab.mode === "superagent" ? getAssistantPortrait() : "";
-    const icon = superPortrait ? "" : tab.mode === "preview" ? "👁️ " : tab.mode === "pdf" ? "📕 " : tab.mode === "image" ? "🖼️ " : tab.mode === "csv" ? "📊 " : tab.mode === "terminal" ? (tab.isAgentTerminal ? "π " : (tab.projectCommandId ? "▶ " : "🖥️ ")) : tab.mode === "agent" ? "π " : tab.mode === "superagent" ? "🧭 " : tab.mode === "history" ? "📜 " : tab.isScratchpad ? "" : tab.mode === "prompt-builder" ? "🧩 " : "";
+    const icon = superPortrait ? "" : tab.mode === "preview" ? "👁️ " : tab.mode === "pdf" ? "📕 " : tab.mode === "image" ? "🖼️ " : tab.mode === "csv" ? "📊 " : tab.mode === "terminal" ? terminalTabIcon(tab) : tab.mode === "agent" ? "π " : tab.mode === "superagent" ? "🧭 " : tab.mode === "history" ? "📜 " : tab.isScratchpad ? "" : tab.mode === "prompt-builder" ? "🧩 " : "";
     // Le nom du personnage vient d'un FICHIER (non maîtrisé) : il est échappé
     // avant d'entrer dans le HTML du bouton d'onglet.
     const nomAffiche = tab.mode === "superagent" ? esc(tab.name) : tab.name;
+    // Onglet terminal : ce qui s'AFFICHE peut être tronqué avec « … », mais le
+    // nom entier (`tab.name`) part dans l'infobulle — décision
+    // `truncateTerminalLabel` / `terminalTabLabel` de `src/js/terminal-tab-label.js`.
+    // (Le nom des autres modes n'est pas retouché : la ligne ci-dessus reste celle
+    // que vérifie `assistant-persona.test.js`.)
+    const nomAfficheTronque =
+      tab.mode === "terminal" ? esc(truncateTerminalLabel(tab.name)) : nomAffiche;
     const iconHtml = superPortrait
       ? `<img class="tab-avatar" src="${superPortrait}" alt="">`
       : icon;
     const suffix = tab.isScratchpad ? " (Brouillon)" : tab.mode === "preview" ? " (aperçu)" : tab.mode === "pdf" ? " (PDF)" : tab.mode === "image" ? " (image)" : tab.mode === "csv" ? " (CSV)" : tab.mode === "agent" ? " (RPC)" : tab.mode === "superagent" ? "" : tab.mode === "history" ? " (Sessions)" : tab.mode === "prompt-builder" ? " (Prompt)" : "";
 
     btn.innerHTML = `
-      <span class="tab-name">${iconHtml}${nomAffiche}${suffix}</span>
+      <span class="tab-name">${iconHtml}${nomAfficheTronque}${suffix}</span>
       ${tab.dirty ? '<span class="tab-dirty">●</span>' : ""}
       <span class="tab-close" data-close="${tab.id}">×</span>
     `;

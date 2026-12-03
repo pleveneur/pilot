@@ -5,6 +5,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { typedLineStep } from "./terminal-tab-label.js";
 
 // Compteur global d'IDs de terminaux
 let terminalCounter = 0;
@@ -17,9 +18,19 @@ let terminalCounter = 0;
  * @param {{cwd?: string, command?: string}} [runCommand] - Si fourni, lance une
  *   commande précise dans le dossier `cwd` (palette de commandes du projet, #17)
  *   au lieu du shell + commande par défaut.
+ * @param {(line: string) => void} [onCommandLine] - Appelé À CHAQUE ligne
+ *   VALIDÉE par la touche Entrée (le mot de la commande lancée sert à nommer
+ *   l'onglet, décision `src/js/terminal-tab-label.js`). Aucun appel pendant la
+ *   frappe : le libellé ne clignote pas.
  * @returns {Promise<{wrapper: HTMLElement, terminal: Terminal, terminalId: string, unlisten: Function}>}
  */
-export async function createTerminal(container, projectPath, runDefault = false, runCommand = null) {
+export async function createTerminal(
+  container,
+  projectPath,
+  runDefault = false,
+  runCommand = null,
+  onCommandLine = null,
+) {
   const terminalId = `term_${++terminalCounter}`;
 
   // Wrapper
@@ -104,8 +115,17 @@ export async function createTerminal(container, projectPath, runDefault = false,
     }
   });
 
+  // Ligne en cours de frappe : sert UNIQUEMENT à savoir quelle commande vient
+  // d'être lancée (nom de l'onglet). Aucune écriture dans le terminal ici.
+  let typedBuffer = "";
+
   // Envoyer les entrées clavier vers le PTY
   term.onData((data) => {
+    if (typeof onCommandLine === "function") {
+      const etape = typedLineStep(typedBuffer, data);
+      typedBuffer = etape.buffer;
+      if (etape.submitted) onCommandLine(etape.submitted);
+    }
     const bytes = new TextEncoder().encode(data);
     invoke("write_to_terminal", {
       terminalId,

@@ -240,6 +240,16 @@ agents** et n'écrit aucun réglage : elle explique, elle ne reconfigure rien.
   Pilot (ex: `cargo`) soient trouvées.
 - Le terminal reste indépendant de l'éditeur ; on peut l'ouvrir et le fermer
   comme un onglet normal.
+- **Son nom vous dit ce qu'il fait** : l'onglet porte le **premier mot de la
+  commande que vous y lancez**, puis le **nom du projet** — par exemple
+  **« npm / pilot »**. Une commande terminée **laisse son nom** à l'onglet :
+  vous retrouvez du premier coup d'œil celui où tournait `cargo test`.
+  Un terminal où vous n'avez encore rien lancé s'appelle **« Terminal 1 /
+  pilot »**, puis « Terminal 2 / pilot » : deux terminaux du même projet ne
+  portent jamais le même nom. Le nom du projet est celui **du terminal** (il ne
+  change pas quand vous basculez sur un autre projet). Si le nom est trop long
+  pour l'onglet, il est coupé avec « … » ; **passez la souris dessus** pour lire
+  le nom entier.
 - **Il ne se ferme pas quand vous changez de projet** : un terminal ouvert (comme
   une **commande du projet** en cours d'exécution) garde sa session, son dossier
   de travail et son contenu affiché quand vous basculez sur un autre projet — et
